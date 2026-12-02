@@ -102,6 +102,9 @@ export function getDevicePermissions(
     }
 
     if (isRegular) {
+      if (isSelf && nextRole === "regular") {
+        return { allowed: true, isNoOp: true };
+      }
       return {
         allowed: false,
         reason: "Regular members cannot change roles.",
@@ -109,12 +112,21 @@ export function getDevicePermissions(
     }
 
     if (isAdmin) {
+      if (isSelf) {
+        if (nextRole === "admin" || nextRole === "regular") {
+          return { allowed: true, isNoOp: isSameRole };
+        }
+        return {
+          allowed: false,
+          reason: "Admins cannot promote themselves to root_admin.",
+        };
+      }
       if (target.role === "regular" && (nextRole === "admin" || nextRole === "regular")) {
         return { allowed: true, isNoOp: isSameRole };
       }
       return {
         allowed: false,
-        reason: "Admins can only promote regular members to admin.",
+        reason: "Admins can only promote regular members to admin or step themselves down to regular.",
       };
     }
 

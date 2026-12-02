@@ -117,7 +117,12 @@ export function createAuthRouter(
               return next(new AppError(401, "UNAUTHENTICATED", "Invalid credentials"));
             }
 
-            await limiter.refundSuccess(req.loginRateLimitKeys ?? []);
+            if (req.loginRateLimitReservationId) {
+              await limiter.refundSuccess(
+                req.loginRateLimitKeys ?? [],
+                req.loginRateLimitReservationId,
+              );
+            }
             const client = req.body?.client === "mobile" ? "mobile" : "web";
             const rawRefresh = randomTokenHex(32);
             const refreshHash = hmacSha256Hex(config.refreshTokenPepper, rawRefresh);

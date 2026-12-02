@@ -98,7 +98,12 @@ export function createTabRouter(
 
       // Password, challenge signature, device identity, and membership
       // authorization have all succeeded. Only now refund the reserved attempt.
-      await limiter.refundSuccess(req.loginRateLimitKeys ?? []);
+      if (req.loginRateLimitReservationId) {
+        await limiter.refundSuccess(
+          req.loginRateLimitKeys ?? [],
+          req.loginRateLimitReservationId,
+        );
+      }
 
       // Replace the one live tab session transactionally. The partial unique index
       // on (device_id, client) is the final guard against concurrent logins.
