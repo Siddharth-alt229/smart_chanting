@@ -1,5 +1,5 @@
 // packages/contracts/src/types.ts
-import type { RoleName } from "./roles.js";
+import type { RoleName } from "./roles";
 
 export type ClientType = "web" | "tab" | "mobile";
 export type InviteStatus = "pending" | "accepted" | "declined" | "cancelled" | "expired";

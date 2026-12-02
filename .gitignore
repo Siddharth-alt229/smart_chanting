@@ -1,3 +1,6 @@
 apps/cloud/.dev.vars
 apps/cloud/node_modules
 node_modules/
+apps/cloud/node_modules
+apps/cloud/.wrangler
+apps/web/node_modules
