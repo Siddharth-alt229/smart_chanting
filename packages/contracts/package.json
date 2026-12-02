@@ -1,0 +1,11 @@
+{
+  "name": "@smart-chanting/contracts",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./roles": "./src/roles.ts",
+    "./errors": "./src/errors.ts",
+    "./types": "./src/types.ts"
+  }
+}

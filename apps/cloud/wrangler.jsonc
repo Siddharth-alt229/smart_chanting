@@ -1,0 +1,30 @@
+// apps/cloud/wrangler.jsonc
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "smart-chanting-cloud",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-05-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "../web/dist",
+    "not_found_handling": "single-page-application"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "API_OBJECT",
+        "class_name": "ApiObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ApiObject"]
+    }
+  ],
+  "vars": { 
+    "SCRYPT_N": "8192", 
+    "COOKIE_SECURE": "true" 
+  }
+}

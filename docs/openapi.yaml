@@ -1,0 +1,96 @@
+openapi: 3.1.0
+info:
+  title: Smart Chanting System - Step 1 API
+  version: 1.1.0
+servers:
+  - url: /api/v1
+paths:
+  /health:
+    get:
+      summary: Liveness check
+      responses:
+        "200":
+          description: Service alive
+  /auth/register:
+    post:
+      summary: Create account
+  /auth/login:
+    post:
+      summary: Web or mobile login (username or email + password)
+  /auth/refresh:
+    post:
+      summary: Rotate refresh token and issue new access JWT
+  /auth/logout:
+    post:
+      summary: Revoke current refresh token / session
+  /me:
+    get:
+      summary: Current user profile
+    patch:
+      summary: Update first_name, last_name, email (username rejected)
+    delete:
+      summary: Delete account (password required; blocked if sole root_admin)
+  /me/password:
+    put:
+      summary: Change password and revoke other sessions
+  /me/sessions:
+    get:
+      summary: List active sessions
+  /me/sessions/{id}:
+    delete:
+      summary: Revoke a session
+  /me/devices:
+    get:
+      summary: List linked devices and roles
+  /me/invites:
+    get:
+      summary: List incoming invites
+  /me/invites/{id}/accept:
+    post:
+      summary: Accept device invite in atomic transaction
+  /me/invites/{id}/decline:
+    post:
+      summary: Decline device invite
+  /tab/challenge:
+    post:
+      summary: Request 2-minute nonce for Keystore public key
+  /tab/login:
+    post:
+      summary: Authenticate tablet with ECDSA signature + credentials
+  /tab/logout:
+    post:
+      summary: End tablet session
+  /tab/rekey:
+    post:
+      summary: Re-key device with new Keystore public key (root_admin + password)
+  /devices/{id}:
+    get:
+      summary: Device metadata and caller role
+    patch:
+      summary: Rename device (root_admin)
+    delete:
+      summary: Soft-delete device and revoke tokens/sessions/invites (root_admin + password)
+  /devices/{id}/members:
+    get:
+      summary: List device members and roles
+  /devices/{id}/members/{userId}:
+    patch:
+      summary: Change member role per permission matrix
+    delete:
+      summary: Remove member or leave device
+  /devices/{id}/invites:
+    get:
+      summary: List invites for device (admin+)
+    post:
+      summary: Invite user_id with role (admin+; root_admin required for root_admin invite)
+  /devices/{id}/invites/{inviteId}:
+    delete:
+      summary: Cancel pending invite (inviter or root_admin)
+  /devices/{id}/tokens:
+    get:
+      summary: List service tokens for device (root_admin)
+    post:
+      summary: Create service token sct_... (root_admin; expires_at defaults to null)
+  /devices/{id}/tokens/{tokenId}:
+    delete:
+      summary: Revoke service token (root_admin)

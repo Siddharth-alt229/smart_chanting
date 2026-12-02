@@ -1,0 +1,18 @@
+{
+  "name": "smart-chanting",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/cloud",
+    "apps/web"
+  ],
+  "scripts": {
+    "test:cloud": "node --experimental-strip-types --test apps/cloud/test/*.test.ts",
+    "deploy:cloud": "npm --workspace=apps/cloud run deploy"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.0.0"
+  }
+}
