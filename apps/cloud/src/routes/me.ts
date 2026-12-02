@@ -10,7 +10,7 @@ import { InviteModel } from "../models/Invite.ts";
 import { SessionModel } from "../models/Session.ts";
 import { UserModel } from "../models/User.ts";
 import { acceptInvite, declineInvite } from "../services/invite.ts";
-import { assertUserCanDeleteAccount } from "../services/membership.ts";
+import { deleteAccountTransactional } from "../services/membership.ts";
 import { hashPassword, verifyPassword } from "../utils/crypto.ts";
 
 export function createMeRouter(config: AppConfig): Router {
@@ -123,15 +123,7 @@ export function createMeRouter(config: AppConfig): Router {
         throw new AppError(401, "UNAUTHENTICATED", "Invalid password");
       }
 
-      await assertUserCanDeleteAccount(u._id);
-
-      await DeviceModel.updateMany(
-        { "users.user_id": u._id },
-        { $pull: { users: { user_id: u._id } } },
-      );
-      await SessionModel.deleteMany({ user_id: u._id });
-      await InviteModel.deleteMany({ invitee_user_id: u._id });
-      await UserModel.deleteOne({ _id: u._id });
+      await deleteAccountTransactional(u._id);
 
       res.json({ deleted: true });
     }),

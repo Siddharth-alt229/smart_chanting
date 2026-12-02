@@ -8,43 +8,69 @@ import { UserModel } from "../models/User.ts";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+function canGrantRole(inviterRole: number, requestedRole: number): boolean {
+  if (requestedRole === 2) return inviterRole === 2;
+  if (requestedRole === 0 || requestedRole === 1) return inviterRole >= 1;
+  return false;
+}
+
 export async function createDeviceInvite(params: {
   deviceId: string;
   actorUserId: string;
-  inviteeUserId: string;
+  identifier: string;
   requestedRole: RoleName | 0 | 1 | 2;
 }): Promise<InviteDoc> {
   const roleCode = roleToInt(params.requestedRole);
   const deviceOid = new Types.ObjectId(params.deviceId);
   const actorOid = new Types.ObjectId(params.actorUserId);
-  const inviteeOid = new Types.ObjectId(params.inviteeUserId);
+  const normalizedId = params.identifier.trim().toLowerCase();
 
   const device = await DeviceModel.findById(deviceOid).exec();
   if (!device || device.deleted_at) {
-    throw new AppError(device ? 410 : 404, device ? "DEVICE_DELETED" : "NOT_FOUND", "Device unavailable");
+    throw new AppError(
+      device ? 410 : 404,
+      device ? "DEVICE_DELETED" : "NOT_FOUND",
+      "Device unavailable",
+    );
   }
 
   const actor = device.users.find((u) => u.user_id.equals(actorOid));
   if (!actor || actor.role < 1) {
     throw new AppError(403, "FORBIDDEN", "Only admins or root_admins can invite users");
   }
-  if (roleCode === 2 && actor.role !== 2) {
-    throw new AppError(403, "FORBIDDEN", "Only root_admin can invite as root_admin");
+  if (!canGrantRole(actor.role, roleCode)) {
+    throw new AppError(403, "FORBIDDEN", "Insufficient role to grant requested invite role");
   }
 
-  const invitee = await UserModel.findById(inviteeOid).exec();
+  // P2 2.4: identifier can be username or email
+  const invitee = await UserModel.findOne({
+    $or: [{ username: normalizedId }, { email: normalizedId }],
+  }).exec();
   if (!invitee) {
     throw new AppError(404, "NOT_FOUND", "Invitee user not found");
   }
 
-  if (device.users.some((u) => u.user_id.equals(inviteeOid))) {
+  if (device.users.some((u) => u.user_id.equals(invitee._id))) {
     throw new AppError(409, "ALREADY_MEMBER", "User is already a member of this device");
   }
 
+  // P2 2.5: expire any stale pending invites before checking / creating
+  const now = new Date();
+  await InviteModel.updateMany(
+    {
+      device_id: deviceOid,
+      invitee_user_id: invitee._id,
+      status: "pending",
+      expires_at: { $lte: now },
+    },
+    { $set: { status: "expired" } },
+  );
+
   const existingPending = await InviteModel.findOne({
     device_id: deviceOid,
-    invitee_user_id: inviteeOid,
+    invitee_user_id: invitee._id,
     status: "pending",
+    expires_at: { $gt: now },
   }).exec();
   if (existingPending) {
     throw new AppError(409, "VALIDATION_FAILED", "Pending invite already exists for this user");
@@ -52,7 +78,7 @@ export async function createDeviceInvite(params: {
 
   return InviteModel.create({
     device_id: deviceOid,
-    invitee_user_id: inviteeOid,
+    invitee_user_id: invitee._id,
     invited_by: actorOid,
     role: roleCode,
     status: "pending",
@@ -68,6 +94,8 @@ export async function acceptInvite(inviteId: string, userId: string): Promise<{
 }> {
   const inviteOid = new Types.ObjectId(inviteId);
   const userOid = new Types.ObjectId(userId);
+
+  let expiredError: AppError | null = null;
 
   const dbSession = await mongoose.startSession();
   try {
@@ -92,12 +120,29 @@ export async function acceptInvite(inviteId: string, userId: string): Promise<{
       if (invite.expires_at.getTime() <= Date.now()) {
         invite.status = "expired";
         await invite.save({ session: dbSession });
-        throw new AppError(409, "INVITE_NOT_PENDING", "Invite has expired");
+        expiredError = new AppError(409, "INVITE_NOT_PENDING", "Invite has expired");
+        return;
       }
 
       const device = await DeviceModel.findById(invite.device_id).session(dbSession).exec();
       if (!device || device.deleted_at) {
-        throw new AppError(device ? 410 : 404, device ? "DEVICE_DELETED" : "NOT_FOUND", "Device unavailable");
+        throw new AppError(
+          device ? 410 : 404,
+          device ? "DEVICE_DELETED" : "NOT_FOUND",
+          "Device unavailable",
+        );
+      }
+
+      // P1 1.3: Inside transaction, verify inviter is still a member allowed to grant invite.role
+      const inviterMember = device.users.find((u) => u.user_id.equals(invite.invited_by));
+      if (!inviterMember || !canGrantRole(inviterMember.role, invite.role)) {
+        invite.status = "cancelled";
+        await invite.save({ session: dbSession });
+        throw new AppError(
+          403,
+          "FORBIDDEN",
+          "Inviter no longer has authority to grant this role",
+        );
       }
 
       if (device.users.some((u) => u.user_id.equals(userOid))) {
@@ -137,6 +182,11 @@ export async function acceptInvite(inviteId: string, userId: string): Promise<{
       };
     });
 
+    // P2 2.5: Commit expired status first, then throw outside/after commit so status isn't rolled back
+    if (expiredError) {
+      throw expiredError;
+    }
+
     return result;
   } finally {
     await dbSession.endSession();
@@ -154,27 +204,49 @@ export async function declineInvite(inviteId: string, userId: string): Promise<I
   if (invite.status !== "pending") {
     throw new AppError(409, "INVITE_NOT_PENDING", `Invite is already ${invite.status}`);
   }
+  if (invite.expires_at.getTime() <= Date.now()) {
+    invite.status = "expired";
+    await invite.save();
+    throw new AppError(409, "INVITE_NOT_PENDING", "Invite has expired");
+  }
   invite.status = "declined";
   return invite.save();
 }
 
-export async function cancelInvite(inviteId: string, actorUserId: string): Promise<InviteDoc> {
-  const invite = await InviteModel.findById(inviteId).exec();
-  if (!invite) {
-    throw new AppError(404, "NOT_FOUND", "Invite not found");
+export async function cancelInvite(params: {
+  inviteId: string;
+  deviceId: string;
+  actorUserId: string;
+}): Promise<InviteDoc> {
+  const inviteOid = new Types.ObjectId(params.inviteId);
+  const deviceOid = new Types.ObjectId(params.deviceId);
+  const actorOid = new Types.ObjectId(params.actorUserId);
+
+  const invite = await InviteModel.findById(inviteOid).exec();
+  if (!invite || !invite.device_id.equals(deviceOid)) {
+    throw new AppError(404, "NOT_FOUND", "Invite not found on this device");
   }
-  const device = await DeviceModel.findById(invite.device_id).exec();
+
+  const device = await DeviceModel.findById(deviceOid).exec();
   if (!device || device.deleted_at) {
-    throw new AppError(device ? 410 : 404, device ? "DEVICE_DELETED" : "NOT_FOUND", "Device unavailable");
+    throw new AppError(
+      device ? 410 : 404,
+      device ? "DEVICE_DELETED" : "NOT_FOUND",
+      "Device unavailable",
+    );
   }
 
-  const actorOid = new Types.ObjectId(actorUserId);
   const actorMember = device.users.find((u) => u.user_id.equals(actorOid));
-  const isInviter = invite.invited_by.equals(actorOid);
   const isRootAdmin = actorMember?.role === 2;
+  const isCurrentAdminPlusInviter = invite.invited_by.equals(actorOid) && (actorMember?.role ?? 0) >= 1;
 
-  if (!isInviter && !isRootAdmin) {
-    throw new AppError(403, "FORBIDDEN", "Only the inviter or a root_admin can cancel this invite");
+  // P2 2.7: Must be current root_admin, or the inviter and still admin+
+  if (!isRootAdmin && !isCurrentAdminPlusInviter) {
+    throw new AppError(
+      403,
+      "FORBIDDEN",
+      "Only a current root_admin or an active admin+ inviter can cancel this invite",
+    );
   }
   if (invite.status !== "pending") {
     throw new AppError(409, "INVITE_NOT_PENDING", `Invite is already ${invite.status}`);

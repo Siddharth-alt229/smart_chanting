@@ -7,8 +7,130 @@ import { InviteModel } from "../models/Invite.ts";
 import { SessionModel } from "../models/Session.ts";
 import { UserModel } from "../models/User.ts";
 
-function countRootAdmins(users: Array<{ user_id: Types.ObjectId; role: number }>): number {
+export type RoleCode = 0 | 1 | 2;
+
+export function countRootAdmins(users: Array<{ user_id: Types.ObjectId; role: number }>): number {
   return users.filter((u) => u.role === 2).length;
+}
+
+/**
+ * Pure role-change policy per LOCKIN.md Section 3 & P2 (2.1, 2.3):
+ * - Self: may lower own role or leave; never raise own role.
+ * - Another root_admin: nobody may change them.
+ * - root_admin on others: any change (including regular -> admin, admin -> root_admin, regular -> root_admin, admin -> regular).
+ * - admin on others: promote regular (0) -> admin (1) only.
+ */
+export function canChangeRole(params: {
+  actorRole: RoleCode;
+  targetRole: RoleCode;
+  newRole: RoleCode;
+  isSelf: boolean;
+  rootAdminCount: number;
+}): { allowed: boolean; code?: "FORBIDDEN" | "SOLE_ROOT_ADMIN"; status?: number; reason?: string } {
+  const { actorRole, targetRole, newRole, isSelf, rootAdminCount } = params;
+
+  if (targetRole === newRole) {
+    return { allowed: true };
+  }
+
+  if (isSelf) {
+    if (newRole > targetRole) {
+      return { allowed: false, code: "FORBIDDEN", status: 403, reason: "Cannot raise your own role" };
+    }
+    if (targetRole === 2 && newRole < 2 && rootAdminCount <= 1) {
+      return {
+        allowed: false,
+        code: "SOLE_ROOT_ADMIN",
+        status: 409,
+        reason: "Cannot step down as sole root_admin",
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (targetRole === 2) {
+    return {
+      allowed: false,
+      code: "FORBIDDEN",
+      status: 403,
+      reason: "Cannot modify another root_admin",
+    };
+  }
+
+  if (actorRole === 2) {
+    return { allowed: true };
+  }
+
+  if (actorRole === 1) {
+    if (targetRole === 0 && newRole === 1) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      code: "FORBIDDEN",
+      status: 403,
+      reason: "Admins can only promote regular users to admin",
+    };
+  }
+
+  return {
+    allowed: false,
+    code: "FORBIDDEN",
+    status: 403,
+    reason: "Insufficient permissions to change roles",
+  };
+}
+
+/**
+ * Pure member removal / leave policy per LOCKIN.md Section 3 & P2 (2.2, 2.3):
+ * - Self: any user may leave; a root_admin only if another remains.
+ * - Another root_admin: nobody may remove them.
+ * - root_admin on others: may remove admin or regular.
+ * - admin on others: may remove regular (0) only.
+ */
+export function canRemove(params: {
+  actorRole: RoleCode;
+  targetRole: RoleCode;
+  isSelf: boolean;
+  rootAdminCount: number;
+}): { allowed: boolean; code?: "FORBIDDEN" | "SOLE_ROOT_ADMIN"; status?: number; reason?: string } {
+  const { actorRole, targetRole, isSelf, rootAdminCount } = params;
+
+  if (isSelf) {
+    if (targetRole === 2 && rootAdminCount <= 1) {
+      return {
+        allowed: false,
+        code: "SOLE_ROOT_ADMIN",
+        status: 409,
+        reason: "Cannot leave device while you are the sole root_admin",
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (targetRole === 2) {
+    return {
+      allowed: false,
+      code: "FORBIDDEN",
+      status: 403,
+      reason: "Cannot remove another root_admin",
+    };
+  }
+
+  if (actorRole === 2) {
+    return { allowed: true };
+  }
+
+  if (actorRole === 1 && targetRole === 0) {
+    return { allowed: true };
+  }
+
+  return {
+    allowed: false,
+    code: "FORBIDDEN",
+    status: 403,
+    reason: "Insufficient permissions to remove member",
+  };
 }
 
 async function cleanupRevokedRootAdminArtifacts(
@@ -29,14 +151,37 @@ async function cleanupRevokedRootAdminArtifacts(
       arrayFilters: [{ "t.generated_by": userId, "t.revoked_at": null }],
     },
   );
-  // Placeholder hook for Step 6 OAuth account links created by userId on deviceId
+  // Step 6 hook: revoke OAuth account links created by userId on deviceId
+}
+
+async function cancelDisallowedPendingInvites(
+  session: mongoose.ClientSession,
+  deviceId: Types.ObjectId,
+  inviterUserId: Types.ObjectId,
+  remainingRole: RoleCode | null,
+): Promise<void> {
+  // P2 1.3 / 2.7: If removed (null) or regular (0), user can no longer grant any invite.
+  // If demoted to admin (1), user can no longer grant root_admin (2) invites.
+  if (remainingRole === null || remainingRole === 0) {
+    await InviteModel.updateMany(
+      { device_id: deviceId, invited_by: inviterUserId, status: "pending" },
+      { $set: { status: "cancelled" } },
+      { session },
+    );
+  } else if (remainingRole === 1) {
+    await InviteModel.updateMany(
+      { device_id: deviceId, invited_by: inviterUserId, role: 2, status: "pending" },
+      { $set: { status: "cancelled" } },
+      { session },
+    );
+  }
 }
 
 async function cleanupLostMembershipArtifacts(
   session: mongoose.ClientSession,
   deviceId: Types.ObjectId,
   userId: Types.ObjectId,
-  newRole?: 0 | 1 | 2,
+  newRole?: RoleCode,
 ): Promise<void> {
   // Invariant 5: Losing membership cancels pending invites & sessions for device;
   // dropping to regular also revokes tab sessions for this device.
@@ -66,10 +211,11 @@ export async function changeMemberRole(params: {
   actorUserId: string;
   requestedRole: RoleName | 0 | 1 | 2;
 }): Promise<{ membership_version: number; user_id: string; role: RoleName }> {
-  const targetRole = roleToInt(params.requestedRole);
+  const targetRole = roleToInt(params.requestedRole) as RoleCode;
   const deviceOid = new Types.ObjectId(params.deviceId);
   const targetOid = new Types.ObjectId(params.targetUserId);
   const actorOid = new Types.ObjectId(params.actorUserId);
+  const isSelf = actorOid.equals(targetOid);
 
   const dbSession = await mongoose.startSession();
   try {
@@ -77,7 +223,11 @@ export async function changeMemberRole(params: {
     await dbSession.withTransaction(async () => {
       const device = await DeviceModel.findById(deviceOid).session(dbSession).exec();
       if (!device || device.deleted_at) {
-        throw new AppError(device ? 410 : 404, device ? "DEVICE_DELETED" : "NOT_FOUND", "Device unavailable");
+        throw new AppError(
+          device ? 410 : 404,
+          device ? "DEVICE_DELETED" : "NOT_FOUND",
+          "Device unavailable",
+        );
       }
 
       const actorMember = device.users.find((u) => u.user_id.equals(actorOid));
@@ -86,32 +236,22 @@ export async function changeMemberRole(params: {
         throw new AppError(404, "NOT_FOUND", "Member not found on device");
       }
 
-      const currentRole = targetMember.role;
+      const currentRole = targetMember.role as RoleCode;
+      const decision = canChangeRole({
+        actorRole: actorMember.role as RoleCode,
+        targetRole: currentRole,
+        newRole: targetRole,
+        isSelf,
+        rootAdminCount: countRootAdmins(device.users),
+      });
 
-      // Root admins cannot demote each other
-      if (currentRole === 2 && !actorOid.equals(targetOid)) {
-        throw new AppError(403, "FORBIDDEN", "Root admins cannot modify another root_admin");
-      }
-
-      // Self step-down: allowed if another root_admin remains
-      if (actorOid.equals(targetOid) && currentRole === 2 && targetRole < 2) {
-        if (countRootAdmins(device.users) <= 1) {
-          throw new AppError(409, "SOLE_ROOT_ADMIN", "Cannot step down as sole root_admin", {
-            devices: [String(device._id)],
-          });
-        }
-      } else if (actorMember.role === 2) {
-        // root_admin can promote regular -> admin/root_admin or demote admin -> regular
-        if (currentRole === 1 && targetRole === 2) {
-          throw new AppError(400, "VALIDATION_FAILED", "Promote regular directly to root_admin");
-        }
-      } else if (actorMember.role === 1) {
-        // admin can only promote regular -> admin
-        if (!(currentRole === 0 && targetRole === 1)) {
-          throw new AppError(403, "FORBIDDEN", "Admins can only promote regular users to admin");
-        }
-      } else {
-        throw new AppError(403, "FORBIDDEN", "Insufficient permissions to change roles");
+      if (!decision.allowed) {
+        throw new AppError(
+          decision.status ?? 403,
+          decision.code ?? "FORBIDDEN",
+          decision.reason ?? "Role change not permitted",
+          decision.code === "SOLE_ROOT_ADMIN" ? { devices: [String(device._id)] } : undefined,
+        );
       }
 
       targetMember.role = targetRole;
@@ -127,6 +267,7 @@ export async function changeMemberRole(params: {
       if (currentRole === 2 && targetRole < 2) {
         await cleanupRevokedRootAdminArtifacts(dbSession, deviceOid, targetOid);
       }
+      await cancelDisallowedPendingInvites(dbSession, deviceOid, targetOid, targetRole);
       await cleanupLostMembershipArtifacts(dbSession, deviceOid, targetOid, targetRole);
 
       result = {
@@ -157,7 +298,11 @@ export async function removeOrLeaveMember(params: {
     await dbSession.withTransaction(async () => {
       const device = await DeviceModel.findById(deviceOid).session(dbSession).exec();
       if (!device || device.deleted_at) {
-        throw new AppError(device ? 410 : 404, device ? "DEVICE_DELETED" : "NOT_FOUND", "Device unavailable");
+        throw new AppError(
+          device ? 410 : 404,
+          device ? "DEVICE_DELETED" : "NOT_FOUND",
+          "Device unavailable",
+        );
       }
 
       const actorMember = device.users.find((u) => u.user_id.equals(actorOid));
@@ -166,19 +311,19 @@ export async function removeOrLeaveMember(params: {
         throw new AppError(404, "NOT_FOUND", "Member not found on device");
       }
 
-      if (!isSelf) {
-        if (actorMember.role !== 2) {
-          throw new AppError(403, "FORBIDDEN", "Only root_admin can remove other members");
-        }
-        if (targetMember.role === 2) {
-          throw new AppError(403, "FORBIDDEN", "Root admins cannot remove another root_admin");
-        }
-      } else if (targetMember.role === 2 && countRootAdmins(device.users) <= 1) {
+      const decision = canRemove({
+        actorRole: actorMember.role as RoleCode,
+        targetRole: targetMember.role as RoleCode,
+        isSelf,
+        rootAdminCount: countRootAdmins(device.users),
+      });
+
+      if (!decision.allowed) {
         throw new AppError(
-          409,
-          "SOLE_ROOT_ADMIN",
-          "Cannot leave device while you are the sole root_admin",
-          { devices: [String(device._id)] },
+          decision.status ?? 403,
+          decision.code ?? "FORBIDDEN",
+          decision.reason ?? "Member removal not permitted",
+          decision.code === "SOLE_ROOT_ADMIN" ? { devices: [String(device._id)] } : undefined,
         );
       }
 
@@ -195,6 +340,7 @@ export async function removeOrLeaveMember(params: {
       if (targetMember.role === 2) {
         await cleanupRevokedRootAdminArtifacts(dbSession, deviceOid, targetOid);
       }
+      await cancelDisallowedPendingInvites(dbSession, deviceOid, targetOid, null);
       await cleanupLostMembershipArtifacts(dbSession, deviceOid, targetOid, undefined);
 
       result = {
@@ -208,27 +354,77 @@ export async function removeOrLeaveMember(params: {
   }
 }
 
-export async function assertUserCanDeleteAccount(userId: Types.ObjectId): Promise<void> {
-  // Invariant 2: Account deletion refused while user is sole root_admin of any live device
-  const liveDevices = await DeviceModel.find({
-    deleted_at: null,
-    "users.user_id": userId,
-  }).exec();
+/**
+ * P1 1.2 + Invariants 2, 3, 4, 5:
+ * Executes inside a single transaction, re-reading each live device and writing to it
+ * so concurrent account deletions serialize via MongoDB write conflicts.
+ */
+export async function deleteAccountTransactional(userId: Types.ObjectId): Promise<void> {
+  const dbSession = await mongoose.startSession();
+  try {
+    await dbSession.withTransaction(async () => {
+      const user = await UserModel.findById(userId).session(dbSession).exec();
+      if (!user) {
+        throw new AppError(404, "NOT_FOUND", "User not found");
+      }
 
-  const blockingDeviceIds: string[] = [];
-  for (const dev of liveDevices) {
-    const member = dev.users.find((u) => u.user_id.equals(userId));
-    if (member && member.role === 2 && countRootAdmins(dev.users) <= 1) {
-      blockingDeviceIds.push(String(dev._id));
-    }
-  }
+      const liveDevices = await DeviceModel.find({
+        deleted_at: null,
+        "users.user_id": userId,
+      })
+        .session(dbSession)
+        .exec();
 
-  if (blockingDeviceIds.length > 0) {
-    throw new AppError(
-      409,
-      "SOLE_ROOT_ADMIN",
-      "Account cannot be deleted while you are the sole root_admin of a device",
-      { devices: blockingDeviceIds },
-    );
+      const blockingDeviceIds: string[] = [];
+      for (const dev of liveDevices) {
+        const member = dev.users.find((u) => u.user_id.equals(userId));
+        if (member && member.role === 2 && countRootAdmins(dev.users) <= 1) {
+          blockingDeviceIds.push(String(dev._id));
+        }
+      }
+
+      if (blockingDeviceIds.length > 0) {
+        throw new AppError(
+          409,
+          "SOLE_ROOT_ADMIN",
+          "Account cannot be deleted while you are the sole root_admin of a device",
+          { devices: blockingDeviceIds },
+        );
+      }
+
+      const now = new Date();
+      for (const dev of liveDevices) {
+        const member = dev.users.find((u) => u.user_id.equals(userId));
+        const wasRoot = member?.role === 2;
+
+        dev.users = dev.users.filter((u) => !u.user_id.equals(userId));
+        dev.membership_version += 1;
+
+        if (wasRoot && Array.isArray(dev.auth_tokens)) {
+          for (const tok of dev.auth_tokens as Array<{ generated_by?: Types.ObjectId; revoked_at?: Date | null }>) {
+            if (tok.generated_by && tok.generated_by.equals(userId) && !tok.revoked_at) {
+              tok.revoked_at = now;
+            }
+          }
+        }
+
+        await dev.save({ session: dbSession });
+        await cancelDisallowedPendingInvites(dbSession, dev._id, userId, null);
+      }
+
+      await InviteModel.updateMany(
+        {
+          status: "pending",
+          $or: [{ invited_by: userId }, { invitee_user_id: userId }],
+        },
+        { $set: { status: "cancelled" } },
+        { session: dbSession },
+      );
+
+      await SessionModel.deleteMany({ user_id: userId }, { session: dbSession });
+      await UserModel.deleteOne({ _id: userId }, { session: dbSession });
+    });
+  } finally {
+    await dbSession.endSession();
   }
 }

@@ -24,6 +24,7 @@ export function configurePassport(scryptN: number): passport.PassportStatic {
             return done(null, false);
           }
 
+          // 3.2: Pass `password` verbatim without trimming
           const ok = await verifyPassword(
             password,
             user.password_hash,

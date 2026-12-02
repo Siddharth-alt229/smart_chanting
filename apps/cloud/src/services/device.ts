@@ -1,4 +1,5 @@
 // apps/cloud/src/services/device.ts
+import crypto from "node:crypto";
 import mongoose, { Types } from "mongoose";
 import type { AppConfig } from "../config/env.ts";
 import { AppError } from "../middleware/errors.ts";
@@ -27,7 +28,8 @@ export async function createTabChallenge(publicKey: string, hmacKey: string): Pr
   nonce: string;
   expires_at: string;
 }> {
-  const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  // 1.5: Cryptographically random 32-byte nonce
+  const nonce = crypto.randomBytes(32).toString("hex");
   const fingerprintHash = computeFingerprintHash(publicKey, hmacKey);
   const expiresAt = new Date(Date.now() + CHALLENGE_TTL_MS);
 
@@ -50,27 +52,126 @@ export async function verifyAndConsumeChallenge(params: {
   const fingerprintHash = computeFingerprintHash(params.publicKey, params.hmacKey);
   const nonceHash = sha256Hex(params.nonce);
 
-  const challenge = await ChallengeModel.findOne({
-    nonce_hash: nonceHash,
-    fingerprint_hash: fingerprintHash,
-  }).exec();
-
-  if (
-    !challenge ||
-    challenge.used_at !== null ||
-    challenge.expires_at.getTime() <= Date.now()
-  ) {
-    throw new AppError(401, "BAD_SIGNATURE", "Invalid, used, or expired challenge nonce");
-  }
-
   const validSig = verifyEcdsaP256Signature(params.publicKey, params.nonce, params.signature);
   if (!validSig) {
     throw new AppError(401, "BAD_SIGNATURE", "ECDSA signature verification failed");
   }
 
-  challenge.used_at = new Date();
-  await challenge.save();
+  // 1.5: Atomic one-time consumption after signature verification
+  const now = new Date();
+  const consumed = await ChallengeModel.findOneAndUpdate(
+    {
+      nonce_hash: nonceHash,
+      fingerprint_hash: fingerprintHash,
+      used_at: null,
+      expires_at: { $gt: now },
+    },
+    { $set: { used_at: now } },
+    { new: true },
+  ).exec();
+
+  if (!consumed) {
+    throw new AppError(401, "BAD_SIGNATURE", "Invalid, used, or expired challenge nonce");
+  }
+
   return fingerprintHash;
+}
+
+/**
+ * 1.8: Atomically find or create a live device for fingerprintHash inside a transaction,
+ * handling E11000 duplicate-key races by re-reading and applying normal membership rules.
+ */
+export async function findOrCreateDeviceForTabLogin(params: {
+  userId: Types.ObjectId;
+  publicKey: string;
+  fingerprintHash: string;
+  deviceName: string;
+  config: AppConfig;
+}): Promise<{ device: DeviceDoc; created: boolean }> {
+  const { userId, publicKey, fingerprintHash, deviceName, config } = params;
+  const trimmedKey = publicKey.trim();
+  const rawFingerprint = sha256Hex(trimmedKey);
+
+  const existing = await DeviceModel.findOne({
+    fingerprint_hash: fingerprintHash,
+    deleted_at: null,
+  }).exec();
+  if (existing) {
+    return { device: existing, created: false };
+  }
+
+  const dbSession = await mongoose.startSession();
+  try {
+    let createdDoc!: DeviceDoc;
+    await dbSession.withTransaction(async () => {
+      const inside = await DeviceModel.findOne({
+        fingerprint_hash: fingerprintHash,
+        deleted_at: null,
+      })
+        .session(dbSession)
+        .exec();
+
+      if (inside) {
+        createdDoc = inside;
+        return;
+      }
+
+      const [doc] = await DeviceModel.create(
+        [
+          {
+            fingerprint_enc: encryptAes128Gcm(rawFingerprint, config.fingerprintAes128Key),
+            fingerprint_hash: fingerprintHash,
+            public_key: trimmedKey,
+            device_name: deviceName,
+            users: [
+              {
+                user_id: userId,
+                role: 2,
+                added_by: userId,
+                added_at: new Date(),
+              },
+            ],
+            auth_tokens: [],
+            membership_version: 1,
+            library_revision: 0,
+            deleted_at: null,
+          },
+        ],
+        { session: dbSession },
+      );
+
+      await UserModel.updateOne(
+        { _id: userId },
+        {
+          $addToSet: {
+            linked_devices: {
+              device_ID: doc._id,
+              role: 2,
+            },
+          },
+        },
+        { session: dbSession },
+      );
+
+      createdDoc = doc;
+    });
+
+    return { device: createdDoc, created: true };
+  } catch (err: unknown) {
+    const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
+    if (code === 11000) {
+      const winner = await DeviceModel.findOne({
+        fingerprint_hash: fingerprintHash,
+        deleted_at: null,
+      }).exec();
+      if (winner) {
+        return { device: winner, created: false };
+      }
+    }
+    throw err;
+  } finally {
+    await dbSession.endSession();
+  }
 }
 
 export async function rekeyDevice(params: {
@@ -78,6 +179,7 @@ export async function rekeyDevice(params: {
   actorUserId: string;
   password: string;
   newPublicKey: string;
+  newFingerprintHash?: string;
   config: AppConfig;
 }): Promise<DeviceDoc> {
   const actor = await UserModel.findById(params.actorUserId).exec();
@@ -95,25 +197,82 @@ export async function rekeyDevice(params: {
     throw new AppError(401, "UNAUTHENTICATED", "Invalid password");
   }
 
-  const device = await DeviceModel.findById(params.deviceId).exec();
-  if (!device) {
-    throw new AppError(404, "NOT_FOUND", "Device not found");
-  }
-  if (device.deleted_at) {
-    throw new AppError(410, "DEVICE_DELETED", "Device has been deleted");
-  }
+  const trimmedNewKey = params.newPublicKey.trim();
+  const rawNewFingerprint = sha256Hex(trimmedNewKey);
+  const nextFingerprintHash =
+    params.newFingerprintHash ?? computeFingerprintHash(trimmedNewKey, params.config.fingerprintHmacKey);
 
-  const member = device.users.find((u) => u.user_id.equals(actor._id));
-  if (!member || member.role !== 2) {
-    throw new AppError(403, "FORBIDDEN", "Only root_admin can re-key a device");
-  }
+  const deviceOid = new Types.ObjectId(params.deviceId);
+  const dbSession = await mongoose.startSession();
+  try {
+    let updatedDevice!: DeviceDoc;
+    await dbSession.withTransaction(async () => {
+      const device = await DeviceModel.findById(deviceOid).session(dbSession).exec();
+      if (!device) {
+        throw new AppError(404, "NOT_FOUND", "Device not found");
+      }
+      if (device.deleted_at) {
+        throw new AppError(410, "DEVICE_DELETED", "Device has been deleted");
+      }
 
-  const rawFingerprint = sha256Hex(params.newPublicKey.trim());
-  device.public_key = params.newPublicKey.trim();
-  device.fingerprint_hash = hmacSha256Hex(params.config.fingerprintHmacKey, rawFingerprint);
-  device.fingerprint_enc = encryptAes128Gcm(rawFingerprint, params.config.fingerprintAes128Key);
-  await device.save();
-  return device;
+      const member = device.users.find((u) => u.user_id.equals(actor._id));
+      if (!member || member.role !== 2) {
+        throw new AppError(403, "FORBIDDEN", "Only root_admin can re-key a device");
+      }
+
+      const now = new Date();
+
+      // 1.4: If new key already created a live device, allow only if it is an empty first-login device
+      // (no other members, library_revision === 0), in which case soft-delete it; otherwise refuse.
+      const conflicting = await DeviceModel.findOne({
+        _id: { $ne: device._id },
+        fingerprint_hash: nextFingerprintHash,
+        deleted_at: null,
+      })
+        .session(dbSession)
+        .exec();
+
+      if (conflicting) {
+        const hasOtherMembers = conflicting.users.some((u) => !u.user_id.equals(actor._id));
+        if (hasOtherMembers || conflicting.library_revision !== 0) {
+          throw new AppError(
+            409,
+            "VALIDATION_FAILED",
+            "New public key is already in use by another device",
+          );
+        }
+        conflicting.deleted_at = now;
+        await conflicting.save({ session: dbSession });
+        await UserModel.updateMany(
+          { "linked_devices.device_ID": conflicting._id },
+          { $pull: { linked_devices: { device_ID: conflicting._id } } },
+          { session: dbSession },
+        );
+        await SessionModel.updateMany(
+          { device_id: conflicting._id, revoked_at: null },
+          { $set: { revoked_at: now } },
+          { session: dbSession },
+        );
+      }
+
+      device.public_key = trimmedNewKey;
+      device.fingerprint_hash = nextFingerprintHash;
+      device.fingerprint_enc = encryptAes128Gcm(rawNewFingerprint, params.config.fingerprintAes128Key);
+      await device.save({ session: dbSession });
+
+      await SessionModel.updateMany(
+        { device_id: device._id, client: "tab", revoked_at: null },
+        { $set: { revoked_at: now } },
+        { session: dbSession },
+      );
+
+      updatedDevice = device;
+    });
+
+    return updatedDevice;
+  } finally {
+    await dbSession.endSession();
+  }
 }
 
 export async function softDeleteDevice(params: {

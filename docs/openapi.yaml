@@ -4,6 +4,91 @@ info:
   version: 1.1.0
 servers:
   - url: /api/v1
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    RefreshCookie:
+      type: apiKey
+      in: cookie
+      name: sc_refresh_token
+
+  schemas:
+    RoleName:
+      type: string
+      enum: [regular, admin, root_admin]
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              type: string
+              enum:
+                - VALIDATION_FAILED
+                - UNAUTHENTICATED
+                - TOKEN_EXPIRED
+                - FORBIDDEN
+                - NOT_FOUND
+                - USERNAME_TAKEN
+                - EMAIL_TAKEN
+                - RATE_LIMITED
+                - SOLE_ROOT_ADMIN
+                - INVITE_NOT_PENDING
+                - ALREADY_MEMBER
+                - TAB_LOGIN_FORBIDDEN
+                - BAD_SIGNATURE
+                - DEVICE_DELETED
+                - DEVICE_OFFLINE
+                - DEVICE_LOCKED
+                - EXTERNAL_APP_PLAYING
+                - NOT_APPLICABLE
+                - INSUFFICIENT_STORAGE
+                - STORAGE_UNAVAILABLE
+                - RELAY_UNAVAILABLE
+                - INTERNAL_ERROR
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+
+    UserProfile:
+      type: object
+      required: [id, first_name, last_name, username, email, email_verified]
+      properties:
+        id: { type: string }
+        first_name: { type: string, minLength: 1, maxLength: 50 }
+        last_name: { type: string, minLength: 1, maxLength: 50 }
+        username: { type: string, pattern: "^[a-z0-9_.]{3,30}$" }
+        email: { type: string, format: email }
+        email_verified: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AuthLoginResponse:
+      type: object
+      required: [access_token, expires_in, user]
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string, description: "Returned for mobile/tab clients; web uses HttpOnly cookie" }
+        expires_in: { type: integer, example: 900 }
+        user:
+          type: object
+          properties:
+            id: { type: string }
+            first_name: { type: string }
+            last_name: { type: string }
+            username: { type: string }
+            email: { type: string }
+
 paths:
   /health:
     get:
@@ -11,86 +96,505 @@ paths:
       responses:
         "200":
           description: Service alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  service: { type: string }
+
   /auth/register:
     post:
       summary: Create account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [first_name, last_name, username, email, password]
+              properties:
+                first_name: { type: string, minLength: 1, maxLength: 50 }
+                last_name: { type: string, minLength: 1, maxLength: 50 }
+                username: { type: string, minLength: 3, maxLength: 30 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 10, maxLength: 200 }
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: "#/components/schemas/UserProfile" }
+        "400": { description: Validation error, content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } } }
+        "409": { description: Username or email taken, content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } } }
+
   /auth/login:
     post:
       summary: Web or mobile login (username or email + password)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier, password]
+              properties:
+                identifier: { type: string }
+                password: { type: string }
+                client: { type: string, enum: [web, mobile], default: web }
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthLoginResponse" }
+        "401": { description: Invalid credentials, content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } } }
+        "429": { description: Rate limited, content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } } }
+
   /auth/refresh:
     post:
-      summary: Rotate refresh token and issue new access JWT
+      summary: Rotate refresh token in place and issue new access JWT
+      security:
+        - RefreshCookie: []
+        - {}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token: { type: string }
+      responses:
+        "200":
+          description: Rotated token pair
+        "401": { description: Invalid or reused/expired refresh token, content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } } }
+        "410": { description: Tab device deleted, content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } } }
+
   /auth/logout:
     post:
-      summary: Revoke current refresh token / session
+      summary: Revoke current session proven by refresh token or Bearer token
+      security:
+        - BearerAuth: []
+        - RefreshCookie: []
+        - {}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token: { type: string }
+      responses:
+        "200":
+          description: Logged out
+
   /me:
     get:
       summary: Current user profile
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: User profile
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserProfile" }
     patch:
       summary: Update first_name, last_name, email (username rejected)
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                first_name: { type: string, minLength: 1, maxLength: 50 }
+                last_name: { type: string, minLength: 1, maxLength: 50 }
+                email: { type: string, format: email }
+      responses:
+        "200": { description: Updated profile }
+        "400": { description: Immutable username or validation error }
+        "409": { description: Email taken }
     delete:
       summary: Delete account (password required; blocked if sole root_admin)
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        "200": { description: Account deleted }
+        "401": { description: Invalid password }
+        "409": { description: Sole root_admin blocks deletion }
+        "429": { description: Rate limited }
+
   /me/password:
     put:
       summary: Change password and revoke other sessions
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 10, maxLength: 200 }
+      responses:
+        "200": { description: Password updated }
+        "401": { description: Current password incorrect }
+        "429": { description: Rate limited }
+
   /me/sessions:
     get:
       summary: List active sessions
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Active sessions list }
+
   /me/sessions/{id}:
     delete:
       summary: Revoke a session
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Session revoked }
+        "404": { description: Session not found }
+
   /me/devices:
     get:
       summary: List linked devices and roles
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Linked devices }
+
   /me/invites:
     get:
       summary: List incoming invites
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Incoming invites }
+
   /me/invites/{id}/accept:
     post:
       summary: Accept device invite in atomic transaction
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Invite accepted }
+        "403": { description: Inviter lost authority }
+        "409": { description: Invite not pending or already member }
+
   /me/invites/{id}/decline:
     post:
       summary: Decline device invite
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Invite declined }
+        "409": { description: Invite not pending }
+
   /tab/challenge:
     post:
-      summary: Request 2-minute nonce for Keystore public key
+      summary: Request 2-minute nonce for EC P-256 SPKI DER public key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_key]
+              properties:
+                public_key: { type: string, description: "Base64 SPKI DER EC P-256 public key" }
+      responses:
+        "200": { description: Challenge nonce issued }
+
   /tab/login:
     post:
       summary: Authenticate tablet with ECDSA signature + credentials
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, public_key, nonce, signature]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                public_key: { type: string }
+                nonce: { type: string }
+                signature: { type: string, description: "Base64 DER ECDSA SHA-256 signature" }
+                device_name: { type: string }
+      responses:
+        "200": { description: Tab session created }
+        "401": { description: Invalid credentials or bad signature }
+        "403": { description: TAB_LOGIN_FORBIDDEN }
+        "429": { description: Rate limited }
+
   /tab/logout:
     post:
-      summary: End tablet session
+      summary: End current tablet session (requires tab Bearer token)
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Tab logged out }
+        "401": { description: Unauthenticated }
+        "403": { description: Non-tab client }
+        "410": { description: Device deleted }
+
   /tab/rekey:
     post:
-      summary: Re-key device with new Keystore public key (root_admin + password)
+      summary: Re-key device with new EC P-256 public key (root_admin + password + challenge signature)
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_id, password, new_public_key, nonce, signature]
+              properties:
+                device_id: { type: string }
+                password: { type: string }
+                new_public_key: { type: string }
+                nonce: { type: string }
+                signature: { type: string }
+      responses:
+        "200": { description: Device re-keyed }
+        "401": { description: Invalid password or signature }
+        "403": { description: Requires root_admin }
+        "409": { description: Key already in use }
+        "410": { description: Device deleted }
+
   /devices/{id}:
     get:
       summary: Device metadata and caller role
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Device details }
+        "410": { description: Device deleted }
     patch:
       summary: Rename device (root_admin)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_name]
+              properties:
+                device_name: { type: string, minLength: 1, maxLength: 80 }
+      responses:
+        "200": { description: Device renamed }
     delete:
       summary: Soft-delete device and revoke tokens/sessions/invites (root_admin + password)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        "200": { description: Device soft-deleted }
+
   /devices/{id}/members:
     get:
       summary: List device members and roles
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Members list }
+
   /devices/{id}/members/{userId}:
     patch:
       summary: Change member role per permission matrix
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/RoleName" }
+      responses:
+        "200": { description: Role updated }
+        "403": { description: Forbidden by role matrix }
+        "409": { description: SOLE_ROOT_ADMIN }
     delete:
       summary: Remove member or leave device
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Member removed }
+        "409": { description: SOLE_ROOT_ADMIN }
+
   /devices/{id}/invites:
     get:
       summary: List invites for device (admin+)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Device invites }
     post:
-      summary: Invite user_id with role (admin+; root_admin required for root_admin invite)
+      summary: Invite user by username or email with role (admin+; root_admin required for root_admin invite)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier, role]
+              properties:
+                identifier: { type: string, description: "Username or email" }
+                role: { $ref: "#/components/schemas/RoleName" }
+      responses:
+        "201": { description: Invite created }
+
   /devices/{id}/invites/{inviteId}:
     delete:
-      summary: Cancel pending invite (inviter or root_admin)
+      summary: Cancel pending invite (current root_admin, or inviter still admin+)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: inviteId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Invite cancelled }
+
   /devices/{id}/tokens:
     get:
       summary: List service tokens for device (root_admin)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Service tokens }
     post:
-      summary: Create service token sct_... (root_admin; expires_at defaults to null)
+      summary: Create service token sct_... (root_admin; expires_at defaults to null; max 20 non-expired live)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [service_name, scopes]
+              properties:
+                service_name: { type: string }
+                scopes:
+                  type: array
+                  items:
+                    type: string
+                    enum: [status:read, playback:control, library:read]
+                expires_at:
+                  type: ["string", "null"]
+                  format: date-time
+      responses:
+        "201": { description: Token created }
+
   /devices/{id}/tokens/{tokenId}:
     delete:
       summary: Revoke service token (root_admin)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: tokenId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Token revoked }

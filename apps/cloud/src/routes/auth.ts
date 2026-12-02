@@ -10,6 +10,7 @@ import {
   type LoginRateLimiter,
 } from "../middleware/rateLimit.ts";
 import { requireNonEmptyString } from "../middleware/validate.ts";
+import { DeviceModel } from "../models/Device.ts";
 import { UserModel, type UserDoc } from "../models/User.ts";
 import { SessionModel } from "../models/Session.ts";
 import {
@@ -22,6 +23,15 @@ import {
 const WEB_REFRESH_COOKIE = "sc_refresh_token";
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
+
+function extractRefreshToken(req: { header: (name: string) => string | undefined; body?: Record<string, unknown> }): string {
+  const cookieHeader = String(req.header("cookie") ?? "");
+  const cookieMatch = cookieHeader.match(
+    new RegExp(`(?:^|;\\s*)${WEB_REFRESH_COOKIE}=([^;]+)`),
+  );
+  const bodyRefresh = typeof req.body?.refresh_token === "string" ? req.body.refresh_token : "";
+  return bodyRefresh || (cookieMatch ? decodeURIComponent(cookieMatch[1]) : "");
+}
 
 export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): Router {
   const router = Router();
@@ -178,14 +188,7 @@ export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): 
   router.post(
     "/refresh",
     asyncHandler(async (req, res) => {
-      const cookieHeader = String(req.header("cookie") ?? "");
-      const cookieMatch = cookieHeader.match(
-        new RegExp(`(?:^|;\\s*)${WEB_REFRESH_COOKIE}=([^;]+)`),
-      );
-      const bodyRefresh =
-        typeof req.body?.refresh_token === "string" ? req.body.refresh_token : "";
-      const rawRefresh = bodyRefresh || (cookieMatch ? decodeURIComponent(cookieMatch[1]) : "");
-
+      const rawRefresh = extractRefreshToken(req);
       if (!rawRefresh) {
         throw new AppError(401, "UNAUTHENTICATED", "Refresh token missing");
       }
@@ -194,6 +197,15 @@ export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): 
       const existing = await SessionModel.findOne({ refresh_token_hash: tokenHash }).exec();
       if (!existing) {
         throw new AppError(401, "UNAUTHENTICATED", "Invalid refresh token");
+      }
+
+      // P2 2.6: If session belongs to a soft-deleted device, return 410 DEVICE_DELETED
+      // before reuse detection so the tab knows to wipe.
+      if (existing.device_id) {
+        const device = await DeviceModel.findById(existing.device_id).exec();
+        if (!device || device.deleted_at) {
+          throw new AppError(410, "DEVICE_DELETED", "Device has been deleted");
+        }
       }
 
       // Reuse detection: if already revoked or expired, revoke entire session family
@@ -258,28 +270,30 @@ export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): 
     }),
   );
 
+  // P1 1.1: Remove session_id from body; revoke only the session proven by
+  // refresh token (cookie or body) or caller's authenticated sessionId.
   router.post(
     "/logout",
     asyncHandler(async (req, res) => {
-      const cookieHeader = String(req.header("cookie") ?? "");
-      const cookieMatch = cookieHeader.match(
-        new RegExp(`(?:^|;\\s*)${WEB_REFRESH_COOKIE}=([^;]+)`),
-      );
-      const bodyRefresh =
-        typeof req.body?.refresh_token === "string" ? req.body.refresh_token : "";
-      const rawRefresh = bodyRefresh || (cookieMatch ? decodeURIComponent(cookieMatch[1]) : "");
+      const rawRefresh = extractRefreshToken(req);
+      let revoked = false;
 
       if (rawRefresh) {
         const tokenHash = hmacSha256Hex(config.refreshTokenPepper, rawRefresh);
-        await SessionModel.updateOne(
+        const updated = await SessionModel.findOneAndUpdate(
           { refresh_token_hash: tokenHash, revoked_at: null },
           { $set: { revoked_at: new Date() } },
-        );
+        ).exec();
+        if (updated) revoked = true;
       }
 
-      if (typeof req.body?.session_id === "string" && Types.ObjectId.isValid(req.body.session_id)) {
+      if (!revoked && req.auth?.sessionId && Types.ObjectId.isValid(req.auth.sessionId)) {
         await SessionModel.updateOne(
-          { _id: new Types.ObjectId(req.body.session_id), revoked_at: null },
+          {
+            _id: new Types.ObjectId(req.auth.sessionId),
+            user_id: req.auth.user._id,
+            revoked_at: null,
+          },
           { $set: { revoked_at: new Date() } },
         );
       }

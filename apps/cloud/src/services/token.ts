@@ -10,6 +10,7 @@ const ALLOWED_SCOPES: ReadonlySet<string> = new Set([
   "playback:control",
   "library:read",
 ]);
+const MAX_ACTIVE_TOKENS = 20;
 
 export async function createServiceToken(params: {
   deviceId: string;
@@ -25,16 +26,9 @@ export async function createServiceToken(params: {
   scopes: ServiceTokenScope[];
   expires_at: string | null;
 }> {
-  const device = await DeviceModel.findById(params.deviceId).exec();
-  if (!device || device.deleted_at) {
-    throw new AppError(device ? 410 : 404, device ? "DEVICE_DELETED" : "NOT_FOUND", "Device unavailable");
+  if (!Types.ObjectId.isValid(params.deviceId)) {
+    throw new AppError(400, "VALIDATION_FAILED", "Invalid device id");
   }
-
-  const activeTokens = device.auth_tokens.filter((t) => t.revoked_at === null);
-  if (activeTokens.length >= 20) {
-    throw new AppError(400, "VALIDATION_FAILED", "Maximum 20 live service tokens per device reached");
-  }
-
   if (!Array.isArray(params.scopes) || params.scopes.length === 0) {
     throw new AppError(400, "VALIDATION_FAILED", "At least one scope is required");
   }
@@ -53,23 +47,73 @@ export async function createServiceToken(params: {
     parsedExpiry = dt;
   }
 
+  const deviceOid = new Types.ObjectId(params.deviceId);
+  const now = new Date();
   const rawSecret = `sct_live_${randomTokenHex(24)}`;
   const tokenHash = hmacSha256Hex(params.pepper, rawSecret);
   const tokenId = new Types.ObjectId();
   const validScopes = params.scopes as ServiceTokenScope[];
 
-  device.auth_tokens.push({
+  const newEntry = {
     token_id: tokenId,
     service_name: params.serviceName,
     token_hash: tokenHash,
     scopes: validScopes,
-    kind: "api",
+    kind: "api" as const,
     generated_by: new Types.ObjectId(params.actorUserId),
     expires_at: parsedExpiry,
     revoked_at: null,
     last_used_at: null,
-  });
-  await device.save();
+  };
+
+  // 3.5: Single atomic conditional update; only non-revoked, non-expired tokens count toward 20.
+  const updated = await DeviceModel.findOneAndUpdate(
+    {
+      _id: deviceOid,
+      deleted_at: null,
+      $expr: {
+        $lt: [
+          {
+            $size: {
+              $filter: {
+                input: { $ifNull: ["$auth_tokens", []] },
+                as: "tok",
+                cond: {
+                  $and: [
+                    { $eq: ["$$tok.revoked_at", null] },
+                    {
+                      $or: [
+                        { $eq: ["$$tok.expires_at", null] },
+                        { $gt: ["$$tok.expires_at", now] },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          MAX_ACTIVE_TOKENS,
+        ],
+      },
+    },
+    { $push: { auth_tokens: newEntry } },
+    { new: true },
+  ).exec();
+
+  if (!updated) {
+    const existing = await DeviceModel.findById(deviceOid).exec();
+    if (!existing) {
+      throw new AppError(404, "NOT_FOUND", "Device not found");
+    }
+    if (existing.deleted_at) {
+      throw new AppError(410, "DEVICE_DELETED", "Device has been deleted");
+    }
+    throw new AppError(
+      400,
+      "VALIDATION_FAILED",
+      "Maximum 20 live service tokens per device reached",
+    );
+  }
 
   return {
     token_id: String(tokenId),
@@ -84,9 +128,16 @@ export async function revokeServiceToken(params: {
   deviceId: string;
   tokenId: string;
 }): Promise<{ token_id: string; revoked_at: string }> {
+  if (!Types.ObjectId.isValid(params.deviceId) || !Types.ObjectId.isValid(params.tokenId)) {
+    throw new AppError(400, "VALIDATION_FAILED", "Invalid device or token id");
+  }
   const device = await DeviceModel.findById(params.deviceId).exec();
   if (!device || device.deleted_at) {
-    throw new AppError(device ? 410 : 404, device ? "DEVICE_DELETED" : "NOT_FOUND", "Device unavailable");
+    throw new AppError(
+      device ? 410 : 404,
+      device ? "DEVICE_DELETED" : "NOT_FOUND",
+      "Device unavailable",
+    );
   }
 
   const entry = device.auth_tokens.find((t) => String(t.token_id) === params.tokenId);

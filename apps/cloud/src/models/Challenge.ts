@@ -20,5 +20,8 @@ const ChallengeSchema = new Schema<ChallengeDoc>(
   { timestamps: { createdAt: "created_at", updatedAt: "updated_at" } },
 );
 
+// 1.5: TTL index so expired challenges are automatically removed by MongoDB
+ChallengeSchema.index({ expires_at: 1 }, { expireAfterSeconds: 0 });
+
 export const ChallengeModel =
   mongoose.models.Challenge || mongoose.model<ChallengeDoc>("Challenge", ChallengeSchema);

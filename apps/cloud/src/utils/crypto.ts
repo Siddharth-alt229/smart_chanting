@@ -7,33 +7,80 @@ export interface EncryptedBlob {
   tag: string;
 }
 
+export const DEFAULT_SCRYPT_N = 16384;
+export const SCRYPT_R = 8;
+export const SCRYPT_P = 5;
+const SCRYPT_KEYLEN = 64;
+
+export function effectiveScryptN(configuredN?: number, isProduction = process.env.NODE_ENV === "production"): number {
+  const base = typeof configuredN === "number" && Number.isFinite(configuredN) && configuredN >= 1024
+    ? configuredN
+    : DEFAULT_SCRYPT_N;
+  // 3.1: Never allow an env variable to weaken scrypt below OWASP baseline in production
+  if (isProduction) {
+    return Math.max(base, DEFAULT_SCRYPT_N);
+  }
+  return base;
+}
+
+function parseStoredScryptHash(stored: string, fallbackN: number): {
+  N: number;
+  r: number;
+  p: number;
+  hex: string;
+} {
+  const parts = stored.split("$");
+  if (parts.length === 5 && parts[0] === "scrypt") {
+    const N = Number(parts[1]);
+    const r = Number(parts[2]);
+    const p = Number(parts[3]);
+    const hex = parts[4];
+    if (Number.isInteger(N) && N >= 1024 && Number.isInteger(r) && r >= 1 && Number.isInteger(p) && p >= 1 && hex) {
+      return { N, r, p, hex };
+    }
+  }
+  return { N: fallbackN, r: SCRYPT_R, p: 1, hex: stored };
+}
+
 export function hashPassword(
   password: string,
-  scryptN = 8192,
+  scryptN = DEFAULT_SCRYPT_N,
 ): Promise<{ hash: string; salt: string }> {
+  // 3.2: Never trim passwords
+  const N = effectiveScryptN(scryptN);
   const salt = crypto.randomBytes(16).toString("hex");
   return new Promise((resolve, reject) => {
-    crypto.scrypt(password, salt, 64, { N: scryptN, r: 8, p: 1 }, (err, derivedKey) => {
+    crypto.scrypt(password, salt, SCRYPT_KEYLEN, { N, r: SCRYPT_R, p: SCRYPT_P }, (err, derivedKey) => {
       if (err) return reject(err);
-      resolve({ hash: derivedKey.toString("hex"), salt });
+      resolve({
+        hash: `scrypt$${N}$${SCRYPT_R}$${SCRYPT_P}$${derivedKey.toString("hex")}`,
+        salt,
+      });
     });
   });
 }
 
 export function verifyPassword(
   password: string,
-  expectedHex: string,
+  expectedStored: string,
   salt: string,
-  scryptN = 8192,
+  scryptN = DEFAULT_SCRYPT_N,
 ): Promise<boolean> {
+  // 3.2: Never trim passwords
+  const parsed = parseStoredScryptHash(expectedStored, effectiveScryptN(scryptN));
   return new Promise((resolve, reject) => {
-    crypto.scrypt(password, salt, 64, { N: scryptN, r: 8, p: 1 }, (err, derivedKey) => {
-      if (err) return reject(err);
-      const a = Buffer.from(expectedHex, "hex");
-      const b = derivedKey;
-      if (a.length !== b.length) return resolve(false);
-      resolve(crypto.timingSafeEqual(a, b));
-    });
+    crypto.scrypt(
+      password,
+      salt,
+      SCRYPT_KEYLEN,
+      { N: parsed.N, r: parsed.r, p: parsed.p },
+      (err, derivedKey) => {
+        if (err) return reject(err);
+        const expectedBuf = Buffer.from(parsed.hex, "hex");
+        if (expectedBuf.length !== derivedKey.length) return resolve(false);
+        resolve(crypto.timingSafeEqual(expectedBuf, derivedKey));
+      },
+    );
   });
 }
 
@@ -120,16 +167,65 @@ export function verifyJwtHs256(
   }
 }
 
+/**
+ * 3.3: Import base64 SPKI DER public key and verify it is an EC P-256 key.
+ * Returns normalized DER buffer and raw SPKI DER bytes for fingerprinting.
+ */
+export function parseEcP256SpkiPublicKey(base64SpkiDer: string): {
+  keyObject: crypto.KeyObject;
+  derBytes: Buffer;
+} {
+  const trimmed = base64SpkiDer.trim();
+  if (!trimmed || !/^[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    throw new Error("Invalid base64 SPKI DER public key");
+  }
+  const derBytes = Buffer.from(trimmed, "base64");
+  if (derBytes.length === 0) {
+    throw new Error("Empty SPKI DER public key");
+  }
+
+  const keyObject = crypto.createPublicKey({
+    key: derBytes,
+    format: "der",
+    type: "spki",
+  });
+
+  if (keyObject.asymmetricKeyType !== "ec") {
+    throw new Error("Public key must be EC");
+  }
+  const curve = keyObject.asymmetricKeyDetails?.namedCurve;
+  if (curve !== "prime256v1" && curve !== "P-256") {
+    throw new Error("EC public key must use P-256 (prime256v1)");
+  }
+
+  return { keyObject, derBytes };
+}
+
+export function fingerprintSpkiPublicKeyHex(base64SpkiDer: string): string {
+  const { derBytes } = parseEcP256SpkiPublicKey(base64SpkiDer);
+  return sha256Hex(derBytes);
+}
+
+/**
+ * 3.3: Verify base64 DER ECDSA signature over nonce using EC P-256 SPKI DER public key.
+ * Rejects hex/non-base64 or non-DER inputs.
+ */
 export function verifyEcdsaP256Signature(
-  pemOrDerPublicKey: string,
+  base64SpkiDerPublicKey: string,
   nonce: string,
-  signatureBase64OrHex: string,
+  signatureBase64Der: string,
 ): boolean {
   try {
-    const sigBuf = /^[0-9a-fA-F]+$/.test(signatureBase64OrHex)
-      ? Buffer.from(signatureBase64OrHex, "hex")
-      : Buffer.from(signatureBase64OrHex, "base64");
-    return crypto.verify("sha256", Buffer.from(nonce, "utf8"), pemOrDerPublicKey, sigBuf);
+    const trimmedSig = signatureBase64Der.trim();
+    if (!trimmedSig || !/^[A-Za-z0-9+/=]+$/.test(trimmedSig)) {
+      return false;
+    }
+    const sigBuf = Buffer.from(trimmedSig, "base64");
+    if (sigBuf.length === 0) {
+      return false;
+    }
+    const { keyObject } = parseEcP256SpkiPublicKey(base64SpkiDerPublicKey);
+    return crypto.verify("sha256", Buffer.from(nonce, "utf8"), keyObject, sigBuf);
   } catch {
     return false;
   }

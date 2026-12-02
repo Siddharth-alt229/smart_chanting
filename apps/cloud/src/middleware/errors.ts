@@ -1,4 +1,5 @@
 // apps/cloud/src/middleware/errors.ts
+import { Types } from "mongoose";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import type { ErrorCode } from "@smart-chanting/contracts/errors";
 
@@ -20,6 +21,13 @@ export class AppError extends Error {
   }
 }
 
+export function assertObjectId(value: string, fieldName: string): Types.ObjectId {
+  if (!Types.ObjectId.isValid(value)) {
+    throw new AppError(400, "VALIDATION_FAILED", `Invalid ${fieldName}`, { field: fieldName });
+  }
+  return new Types.ObjectId(value);
+}
+
 export const asyncHandler =
   (fn: RequestHandler): RequestHandler =>
   (req, res, next) => {
@@ -33,6 +41,34 @@ export const errorMiddleware: ErrorRequestHandler = (err, _req, res, _next) => {
         code: err.code,
         message: err.message,
         details: err.details,
+      },
+    });
+    return;
+  }
+
+  // 3.4: Malformed JSON / body-parser errors -> 400 VALIDATION_FAILED
+  if (
+    err instanceof SyntaxError &&
+    "status" in err &&
+    (err as { status?: unknown }).status === 400
+  ) {
+    res.status(400).json({
+      error: {
+        code: "VALIDATION_FAILED",
+        message: "Malformed JSON request body",
+        details: {},
+      },
+    });
+    return;
+  }
+
+  // Mongoose CastError (invalid ObjectId or type cast) -> 400 VALIDATION_FAILED
+  if (err && typeof err === "object" && (err as { name?: string }).name === "CastError") {
+    res.status(400).json({
+      error: {
+        code: "VALIDATION_FAILED",
+        message: "Invalid identifier or field value",
+        details: {},
       },
     });
     return;
@@ -60,12 +96,21 @@ export const errorMiddleware: ErrorRequestHandler = (err, _req, res, _next) => {
       });
       return;
     }
+    res.status(409).json({
+      error: {
+        code: "VALIDATION_FAILED",
+        message: "Duplicate record conflict",
+        details: {},
+      },
+    });
+    return;
   }
 
+  // 3.4: Never expose raw DB/internal error text; return INTERNAL_ERROR on 500
   console.error("Unhandled error:", err);
   res.status(500).json({
     error: {
-      code: "VALIDATION_FAILED",
+      code: "INTERNAL_ERROR",
       message: "Internal server error",
       details: {},
     },

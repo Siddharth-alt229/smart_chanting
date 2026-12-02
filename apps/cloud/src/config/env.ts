@@ -22,20 +22,39 @@ export interface AppConfig {
   cookieSecure: boolean;
 }
 
+function requireSecret(name: string, val: unknown, minLen = 16): string {
+  if (typeof val !== "string" || val.trim().length < minLen) {
+    throw new Error(`Missing or too short required secret: ${name} (min ${minLen} chars)`);
+  }
+  return val;
+}
+
 export function parseEnv(env: Env): AppConfig {
-  const scryptN = Number(env.SCRYPT_N ?? "8192");
-  const aesBytes = Buffer.from(env.FINGERPRINT_AES_KEY_HEX, "hex");
+  if (typeof env.MONGODB_URI !== "string" || env.MONGODB_URI.trim().length === 0) {
+    throw new Error("Missing required configuration: MONGODB_URI");
+  }
+  const jwtAccessSecret = requireSecret("JWT_ACCESS_SECRET", env.JWT_ACCESS_SECRET, 32);
+  const refreshTokenPepper = requireSecret("REFRESH_TOKEN_PEPPER", env.REFRESH_TOKEN_PEPPER, 16);
+  const fingerprintHmacKey = requireSecret("FINGERPRINT_HMAC_KEY", env.FINGERPRINT_HMAC_KEY, 16);
+  const serviceTokenPepper = requireSecret("SERVICE_TOKEN_PEPPER", env.SERVICE_TOKEN_PEPPER, 16);
+
+  if (typeof env.FINGERPRINT_AES_KEY_HEX !== "string" || !/^[0-9a-fA-F]{32,}$/.test(env.FINGERPRINT_AES_KEY_HEX.trim())) {
+    throw new Error("FINGERPRINT_AES_KEY_HEX must be a valid hex string of at least 16 bytes");
+  }
+  const aesBytes = Buffer.from(env.FINGERPRINT_AES_KEY_HEX.trim(), "hex");
   if (aesBytes.length < 16) {
     throw new Error("FINGERPRINT_AES_KEY_HEX must provide at least 16 bytes");
   }
+
+  const scryptN = Number(env.SCRYPT_N ?? "16384");
   return {
-    mongodbUri: env.MONGODB_URI,
-    jwtAccessSecret: env.JWT_ACCESS_SECRET,
-    refreshTokenPepper: env.REFRESH_TOKEN_PEPPER,
+    mongodbUri: env.MONGODB_URI.trim(),
+    jwtAccessSecret,
+    refreshTokenPepper,
     fingerprintAes128Key: aesBytes.subarray(0, 16),
-    fingerprintHmacKey: env.FINGERPRINT_HMAC_KEY,
-    serviceTokenPepper: env.SERVICE_TOKEN_PEPPER,
-    scryptN: Number.isFinite(scryptN) && scryptN >= 1024 ? scryptN : 8192,
+    fingerprintHmacKey,
+    serviceTokenPepper,
+    scryptN: Number.isFinite(scryptN) && scryptN >= 1024 ? scryptN : 16384,
     cookieSecure: (env.COOKIE_SECURE ?? "true") !== "false",
   };
 }

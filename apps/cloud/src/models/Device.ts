@@ -70,7 +70,7 @@ const DeviceSchema = new Schema<DeviceDoc>(
       ciphertext: { type: String, required: true },
       tag: { type: String, required: true },
     },
-    fingerprint_hash: { type: String, required: true, index: true },
+    fingerprint_hash: { type: String, required: true },
     public_key: { type: String, required: true },
     device_name: { type: String, required: true, trim: true },
     users: { type: [DeviceMemberSchema], default: [] },
@@ -80,6 +80,11 @@ const DeviceSchema = new Schema<DeviceDoc>(
     deleted_at: { type: Date, default: null, index: true },
   },
   { timestamps: { createdAt: "created_at", updatedAt: "updated_at" } },
+);
+
+DeviceSchema.index(
+  { fingerprint_hash: 1 },
+  { unique: true, partialFilterExpression: { deleted_at: null } },
 );
 
 export const DeviceModel =

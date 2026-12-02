@@ -1,5 +1,5 @@
 // apps/cloud/src/routes/tab.ts
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import { Types } from "mongoose";
 import { intToRole } from "@smart-chanting/contracts/roles";
 import type { AppConfig } from "../config/env.ts";
@@ -29,7 +29,11 @@ import {
 
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
 
-export function createTabRouter(config: AppConfig, limiter: LoginRateLimiter): Router {
+export function createTabRouter(
+  config: AppConfig,
+  limiter: LoginRateLimiter,
+  authenticateMiddleware: RequestHandler,
+): Router {
   const router = Router();
 
   router.post(
@@ -61,7 +65,10 @@ export function createTabRouter(config: AppConfig, limiter: LoginRateLimiter): R
       const keys = [`ip:${ip}`, `acct:${username}`];
 
       const user = await UserModel.findOne({ username }).exec();
-      if (!user || !(await verifyPassword(password, user.password_hash, user.password_salt, config.scryptN))) {
+      if (
+        !user ||
+        !(await verifyPassword(password, user.password_hash, user.password_salt, config.scryptN))
+      ) {
         limiter.recordFailure(keys);
         throw new AppError(401, "UNAUTHENTICATED", "Invalid username or password");
       }
@@ -81,7 +88,6 @@ export function createTabRouter(config: AppConfig, limiter: LoginRateLimiter): R
       }).exec();
 
       if (!device) {
-        // Unknown fingerprint: create device and assign this user as root_admin
         const rawFingerprint = sha256Hex(publicKey.trim());
         device = await DeviceModel.create({
           fingerprint_enc: encryptAes128Gcm(rawFingerprint, config.fingerprintAes128Key),
@@ -124,7 +130,6 @@ export function createTabRouter(config: AppConfig, limiter: LoginRateLimiter): R
         }
       }
 
-      // One live tab session per device
       await SessionModel.updateMany(
         { device_id: device._id, client: "tab", revoked_at: null },
         { $set: { revoked_at: new Date() } },
@@ -170,40 +175,92 @@ export function createTabRouter(config: AppConfig, limiter: LoginRateLimiter): R
     }),
   );
 
+  // P1 1.4: Logout requires authentication, client: "tab", and revokes that session only.
   router.post(
     "/logout",
+    authenticateMiddleware,
     asyncHandler(async (req, res) => {
-      if (!req.auth) {
-        throw new AppError(401, "UNAUTHENTICATED", "Authentication required");
+      if (!req.auth || req.auth.client !== "tab") {
+        throw new AppError(403, "FORBIDDEN", "Tab session token required");
       }
-      await SessionModel.updateMany(
-        {
-          user_id: req.auth.user._id,
-          client: "tab",
-          ...(req.auth.deviceId ? { device_id: new Types.ObjectId(req.auth.deviceId) } : {}),
-          revoked_at: null,
-        },
-        { $set: { revoked_at: new Date() } },
-      );
+
+      const sessionQuery: Record<string, unknown> = {
+        user_id: req.auth.user._id,
+        client: "tab",
+        revoked_at: null,
+      };
+      if (req.auth.sessionId && Types.ObjectId.isValid(req.auth.sessionId)) {
+        sessionQuery._id = new Types.ObjectId(req.auth.sessionId);
+      } else if (req.auth.deviceId && Types.ObjectId.isValid(req.auth.deviceId)) {
+        sessionQuery.device_id = new Types.ObjectId(req.auth.deviceId);
+      }
+
+      await SessionModel.updateOne(sessionQuery, { $set: { revoked_at: new Date() } }).exec();
       res.status(200).json({ logged_out: true });
     }),
   );
 
+  // P1 1.4: Re-key requires authenticated root_admin, password, and challenge signed by new key.
   router.post(
     "/rekey",
+    authenticateMiddleware,
     asyncHandler(async (req, res) => {
       if (!req.auth) {
         throw new AppError(401, "UNAUTHENTICATED", "Authentication required");
       }
+
       const deviceId = requireNonEmptyString(req.body?.device_id, "device_id", 1, 64);
       const password = requireNonEmptyString(req.body?.password, "password", 1, 200);
-      const newPublicKey = requireNonEmptyString(req.body?.new_public_key, "new_public_key", 16, 4096);
+      const newPublicKey = requireNonEmptyString(
+        req.body?.new_public_key,
+        "new_public_key",
+        16,
+        4096,
+      );
+      const nonce = requireNonEmptyString(req.body?.nonce, "nonce", 4, 256);
+      const signature = requireNonEmptyString(req.body?.signature, "signature", 16, 2048);
+
+      if (!Types.ObjectId.isValid(deviceId)) {
+        throw new AppError(400, "VALIDATION_FAILED", "Invalid device_id");
+      }
+
+      const device = await DeviceModel.findById(new Types.ObjectId(deviceId)).exec();
+      if (!device || device.deleted_at) {
+        throw new AppError(
+          device ? 410 : 404,
+          device ? "DEVICE_DELETED" : "NOT_FOUND",
+          "Device unavailable",
+        );
+      }
+
+      const actorMember = device.users.find((m) => m.user_id.equals(req.auth!.user._id));
+      if (!actorMember || actorMember.role !== 2) {
+        throw new AppError(403, "FORBIDDEN", "Only a root_admin can re-key this device");
+      }
+
+      const passwordOk = await verifyPassword(
+        password,
+        req.auth.user.password_hash,
+        req.auth.user.password_salt,
+        config.scryptN,
+      );
+      if (!passwordOk) {
+        throw new AppError(401, "UNAUTHENTICATED", "Invalid password");
+      }
+
+      const newFingerprintHash = await verifyAndConsumeChallenge({
+        publicKey: newPublicKey,
+        nonce,
+        signature,
+        hmacKey: config.fingerprintHmacKey,
+      });
 
       const updated = await rekeyDevice({
         deviceId,
         actorUserId: String(req.auth.user._id),
         password,
         newPublicKey,
+        newFingerprintHash,
         config,
       });
 
