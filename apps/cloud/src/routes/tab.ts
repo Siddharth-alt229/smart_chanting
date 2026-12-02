@@ -72,8 +72,6 @@ export function createTabRouter(
         throw new AppError(401, "UNAUTHENTICATED", "Invalid username or password");
       }
 
-      await limiter.refundSuccess(req.loginRateLimitKeys ?? []);
-
       const fingerprintHash = await verifyAndConsumeChallenge({
         publicKey,
         nonce,
@@ -97,6 +95,10 @@ export function createTabRouter(
           "Only admin or root_admin members may log in on the tablet",
         );
       }
+
+      // Password, challenge signature, device identity, and membership
+      // authorization have all succeeded. Only now refund the reserved attempt.
+      await limiter.refundSuccess(req.loginRateLimitKeys ?? []);
 
       // Replace the one live tab session transactionally. The partial unique index
       // on (device_id, client) is the final guard against concurrent logins.

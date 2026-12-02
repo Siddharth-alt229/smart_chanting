@@ -82,9 +82,33 @@ class MemoryAuthStore {
     if (this.inFlightRefresh) {
       return this.inFlightRefresh;
     }
-    this.inFlightRefresh = refreshFn().finally(() => {
+
+    const runRefresh = async (): Promise<string | null> => {
+      // Web Locks are shared by same-origin tabs. The lock remains held until
+      // the refresh request finishes and the browser has processed Set-Cookie.
+      // A waiting tab therefore sends its refresh request with the rotated cookie,
+      // rather than replaying the previous one.
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.locks &&
+        typeof navigator.locks.request === "function"
+      ) {
+        return navigator.locks.request(
+          "smart-chanting-auth-refresh",
+          { mode: "exclusive" },
+          refreshFn,
+        );
+      }
+
+      // Older browsers retain the original per-tab coordination. The application
+      // should target browsers supporting the Web Locks API for cross-tab safety.
+      return refreshFn();
+    };
+
+    this.inFlightRefresh = runRefresh().finally(() => {
       this.inFlightRefresh = null;
     });
+
     return this.inFlightRefresh;
   }
 }

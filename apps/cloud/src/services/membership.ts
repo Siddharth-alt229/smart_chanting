@@ -29,14 +29,18 @@ export function canChangeRole(params: {
 }): { allowed: boolean; code?: "FORBIDDEN" | "SOLE_ROOT_ADMIN"; status?: number; reason?: string } {
   const { actorRole, targetRole, newRole, isSelf, rootAdminCount } = params;
 
-  if (targetRole === newRole) {
-    return { allowed: true };
-  }
-
+  // A user may retain their own role or lower it, but may never promote
+  // themselves. A root_admin may step down only if another root_admin remains.
   if (isSelf) {
     if (newRole > targetRole) {
-      return { allowed: false, code: "FORBIDDEN", status: 403, reason: "Cannot raise your own role" };
+      return {
+        allowed: false,
+        code: "FORBIDDEN",
+        status: 403,
+        reason: "Cannot raise your own role",
+      };
     }
+
     if (targetRole === 2 && newRole < 2 && rootAdminCount <= 1) {
       return {
         allowed: false,
@@ -45,9 +49,12 @@ export function canChangeRole(params: {
         reason: "Cannot step down as sole root_admin",
       };
     }
+
     return { allowed: true };
   }
 
+  // No caller may modify another root_admin, including by submitting
+  // a request that leaves that member's role unchanged.
   if (targetRole === 2) {
     return {
       allowed: false,
@@ -57,14 +64,18 @@ export function canChangeRole(params: {
     };
   }
 
+  // A root_admin may change any other member's role.
+  // A permitted no-op is handled separately by changeMemberRole().
   if (actorRole === 2) {
     return { allowed: true };
   }
 
+  // An admin may only promote regular -> admin.
   if (actorRole === 1) {
     if (targetRole === 0 && newRole === 1) {
       return { allowed: true };
     }
+
     return {
       allowed: false,
       code: "FORBIDDEN",
@@ -252,6 +263,15 @@ export async function changeMemberRole(params: {
           decision.reason ?? "Role change not permitted",
           decision.code === "SOLE_ROOT_ADMIN" ? { devices: [String(device._id)] } : undefined,
         );
+      }
+
+      if (currentRole === targetRole) {
+        result = {
+          membership_version: device.membership_version,
+          user_id: String(targetOid),
+          role: intToRole(currentRole),
+        };
+        return;
       }
 
       targetMember.role = targetRole;

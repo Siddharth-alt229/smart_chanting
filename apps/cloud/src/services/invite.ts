@@ -96,6 +96,7 @@ export async function acceptInvite(inviteId: string, userId: string): Promise<{
   const userOid = new Types.ObjectId(userId);
 
   let expiredError: AppError | null = null;
+  let inviterAuthorityError: AppError | null = null;
 
   const dbSession = await mongoose.startSession();
   try {
@@ -111,15 +112,20 @@ export async function acceptInvite(inviteId: string, userId: string): Promise<{
       if (!invite) {
         throw new AppError(404, "NOT_FOUND", "Invite not found");
       }
+
       if (!invite.invitee_user_id.equals(userOid)) {
         throw new AppError(403, "FORBIDDEN", "Invite does not belong to current user");
       }
+
       if (invite.status !== "pending") {
         throw new AppError(409, "INVITE_NOT_PENDING", `Invite is already ${invite.status}`);
       }
+
       if (invite.expires_at.getTime() <= Date.now()) {
         invite.status = "expired";
         await invite.save({ session: dbSession });
+
+        // Return normally so the status change commits.
         expiredError = new AppError(409, "INVITE_NOT_PENDING", "Invite has expired");
         return;
       }
@@ -133,16 +139,21 @@ export async function acceptInvite(inviteId: string, userId: string): Promise<{
         );
       }
 
-      // P1 1.3: Inside transaction, verify inviter is still a member allowed to grant invite.role
+      // Re-check the inviter's current authority inside the transaction.
       const inviterMember = device.users.find((u) => u.user_id.equals(invite.invited_by));
+
       if (!inviterMember || !canGrantRole(inviterMember.role, invite.role)) {
         invite.status = "cancelled";
         await invite.save({ session: dbSession });
-        throw new AppError(
+
+        // Do not throw inside the transaction: that would roll back
+        // the cancellation we just saved.
+        inviterAuthorityError = new AppError(
           403,
           "FORBIDDEN",
           "Inviter no longer has authority to grant this role",
         );
+        return;
       }
 
       if (device.users.some((u) => u.user_id.equals(userOid))) {
@@ -155,6 +166,7 @@ export async function acceptInvite(inviteId: string, userId: string): Promise<{
         added_by: invite.invited_by,
         added_at: new Date(),
       });
+
       device.membership_version += 1;
       await device.save({ session: dbSession });
 
@@ -182,9 +194,13 @@ export async function acceptInvite(inviteId: string, userId: string): Promise<{
       };
     });
 
-    // P2 2.5: Commit expired status first, then throw outside/after commit so status isn't rolled back
+    // Throw only after the transaction has committed.
     if (expiredError) {
       throw expiredError;
+    }
+
+    if (inviterAuthorityError) {
+      throw inviterAuthorityError;
     }
 
     return result;

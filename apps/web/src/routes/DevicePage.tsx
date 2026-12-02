@@ -182,6 +182,16 @@ export const DevicePage: React.FC = () => {
   const handleRoleChange = async (member: DeviceMemberDTO) => {
     if (!deviceId) return;
     const nextRole = roleDrafts[member.user_id] ?? member.role;
+    const evalResult = permissions.canChangeRoleOf(member, nextRole, user?.id ?? null, members);
+    if (!evalResult.allowed) {
+      setMutationError(evalResult.reason ?? "Role change is not permitted.");
+      return;
+    }
+    if (evalResult.isNoOp) {
+      setStatusMessage(`${member.username || member.user_id} already has role ${nextRole}.`);
+      return;
+    }
+
     setUpdatingRoleUserId(member.user_id);
     setMutationError(null);
     setStatusMessage(null);
@@ -517,14 +527,17 @@ export const DevicePage: React.FC = () => {
 
                   const candidateRoles: RoleName[] = (["regular", "admin", "root_admin"] as RoleName[]).filter(
                     (candidate) =>
-                      candidate === member.role ||
-                      permissions.canChangeRoleOf(member, candidate).allowed,
+                      permissions.canChangeRoleOf(member, candidate, user?.id ?? null, members).allowed,
                   );
 
                   const draftRole = roleDrafts[member.user_id] ?? member.role;
-                  const canSaveRole =
-                    draftRole !== member.role &&
-                    permissions.canChangeRoleOf(member, draftRole).allowed;
+                  const roleEval = permissions.canChangeRoleOf(
+                    member,
+                    draftRole,
+                    user?.id ?? null,
+                    members,
+                  );
+                  const canSaveRole = roleEval.allowed && !roleEval.isNoOp;
                   const removeCheck = permissions.canRemoveMember(member, user?.id ?? null, members);
 
                   return (
@@ -854,7 +867,7 @@ export const DevicePage: React.FC = () => {
           aria-labelledby="sc-token-reveal-title"
         >
           <div className="sc-modal">
-            <h3 id="sc-token-reveal-title">Service Token Created â€” Copy Now</h3>
+            <h3 id="sc-token-reveal-title">Service Token Created — Copy Now</h3>
             <p className="sc-alert sc-alert-warning">
               This secret is shown once and cannot be retrieved again after closing this dialog.
             </p>

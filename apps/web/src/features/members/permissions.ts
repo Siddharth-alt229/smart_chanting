@@ -7,7 +7,12 @@ export interface DevicePermissionEvaluation {
   canRenameDevice: boolean;
   canDeleteDevice: boolean;
   canManageServiceTokens: boolean;
-  canChangeRoleOf: (target: DeviceMemberDTO, nextRole: RoleName) => { allowed: boolean; reason?: string };
+  canChangeRoleOf: (
+    target: DeviceMemberDTO,
+    nextRole: RoleName,
+    currentUserId?: string | null,
+    allMembers?: DeviceMemberDTO[],
+  ) => { allowed: boolean; isNoOp?: boolean; reason?: string };
   canRemoveMember: (
     target: DeviceMemberDTO,
     currentUserId: string | null,
@@ -26,7 +31,7 @@ export function countRootAdmins(members: DeviceMemberDTO[]): number {
 export function getDevicePermissions(
   callerRole: RoleName | null | undefined,
   currentUserId: string | null,
-  _members: DeviceMemberDTO[],
+  members: DeviceMemberDTO[],
 ): DevicePermissionEvaluation {
   const isRegular = callerRole === "regular";
   const isAdmin = callerRole === "admin";
@@ -51,47 +56,82 @@ export function getDevicePermissions(
     return { allowed: true };
   };
 
-  const canChangeRoleOf: DevicePermissionEvaluation["canChangeRoleOf"] = (target, nextRole) => {
+  const canChangeRoleOf: DevicePermissionEvaluation["canChangeRoleOf"] = (
+    target,
+    nextRole,
+    actorUserId = currentUserId,
+    roster = members,
+  ) => {
     if (!callerRole) {
       return { allowed: false, reason: "Caller role unknown." };
     }
-    if (target.role === nextRole) {
-      return { allowed: false, reason: "Member already holds this role." };
-    }
-    // Matrix: Demote/remove another root_admin is prohibited
+
+    const isSameRole = target.role === nextRole;
+    const isSelf = Boolean(actorUserId && target.user_id === actorUserId);
+
+    // Enforce actor permissions first regardless of whether nextRole equals target.role.
     if (target.role === "root_admin") {
+      if (!isRootAdmin) {
+        return {
+          allowed: false,
+          reason: "Only a root_admin can manage a root_admin member.",
+        };
+      }
+      if (!isSelf) {
+        return {
+          allowed: false,
+          reason: "Cannot demote or modify another root_admin per device permissions.",
+        };
+      }
+      if (nextRole === "admin" || nextRole === "regular") {
+        const otherRootAdmins = roster.filter(
+          (m) => m.role === "root_admin" && m.user_id !== target.user_id,
+        ).length;
+        if (otherRootAdmins < 1) {
+          return {
+            allowed: false,
+            reason: "Sole root_admin cannot step down while no other root_admin remains.",
+          };
+        }
+        return { allowed: true, isNoOp: false };
+      }
+      if (nextRole === "root_admin") {
+        return { allowed: true, isNoOp: isSameRole };
+      }
+      return { allowed: false, reason: "Role transition not permitted." };
+    }
+
+    if (isRegular) {
       return {
         allowed: false,
-        reason: "Cannot demote or modify a root_admin per device permissions.",
+        reason: "Regular members cannot change roles.",
       };
     }
-    if (isRegular) {
-      return { allowed: false, reason: "Regular members cannot change roles." };
-    }
+
     if (isAdmin) {
-      // Admin can promote regular -> admin only
-      if (target.role === "regular" && nextRole === "admin") {
-        return { allowed: true };
+      if (target.role === "regular" && (nextRole === "admin" || nextRole === "regular")) {
+        return { allowed: true, isNoOp: isSameRole };
       }
       return {
         allowed: false,
         reason: "Admins can only promote regular members to admin.",
       };
     }
+
     if (isRootAdmin) {
-      // root_admin can promote regular -> admin, promote regular/admin -> root_admin, demote admin -> regular
-      if (target.role === "regular" && (nextRole === "admin" || nextRole === "root_admin")) {
-        return { allowed: true };
-      }
-      if (target.role === "admin" && nextRole === "regular") {
-        return { allowed: true };
+      if (
+        (target.role === "regular" || target.role === "admin") &&
+        (nextRole === "regular" || nextRole === "admin" || nextRole === "root_admin")
+      ) {
+        return { allowed: true, isNoOp: isSameRole };
       }
       return {
         allowed: false,
         reason: "Role transition not permitted.",
       };
     }
-    return { allowed: false };
+
+    return { allowed: false, reason: "Role transition not permitted." };
   };
 
   const canRemoveMember: DevicePermissionEvaluation["canRemoveMember"] = (
