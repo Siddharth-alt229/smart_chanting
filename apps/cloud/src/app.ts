@@ -26,7 +26,7 @@ export function createApp(config: AppConfig) {
 
   app.use("/api/v1/auth", createAuthRouter(config, loginLimiter));
   app.use("/api/v1/me", authenticate, createMeRouter(config));
-  app.use("/api/v1/tab", createTabRouter(config, loginLimiter));
+  app.use("/api/v1/tab", createTabRouter(config, loginLimiter, authenticate));
   app.use("/api/v1/devices", authenticate, createDevicesRouter(config));
 
   app.use(errorMiddleware);

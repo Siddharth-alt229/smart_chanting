@@ -1,5 +1,6 @@
 // apps/cloud/test/p1-p3-batch2.test.ts
-import { describe, it, expect } from "vitest";
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
 
 describe("P1 (1.5, 1.7, 1.8) & P3 (3.4, 3.5) regression tests", () => {
   it("1.5 Challenge nonce cannot be replayed concurrently and has TTL index on expires_at", async () => {

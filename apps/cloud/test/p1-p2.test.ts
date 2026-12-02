@@ -1,5 +1,6 @@
 // apps/cloud/test/p1-p2.test.ts
-import { describe, it, expect } from "vitest"; // or node:test / whatever runner the repo uses
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
 
 describe("P1 & P2 regression suite (against LOCKIN.md v1.1)", () => {
   it("1.1 POST /logout must not revoke arbitrary session_id without proving session", async () => {

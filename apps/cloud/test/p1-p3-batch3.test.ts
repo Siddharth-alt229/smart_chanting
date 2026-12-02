@@ -1,5 +1,6 @@
 // apps/cloud/test/p1-p3-batch3.test.ts
-import { describe, it, expect } from "vitest";
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
 
 describe("P3 (3.1-3.5), P1 (1.6), and P2 (2.6) regression tests", () => {
   it("3.1 scrypt uses OWASP-grade parameters (N=16384, r=8, p=5), embeds params in hash, and cannot be weakened in production", async () => {
