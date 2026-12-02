@@ -24,7 +24,7 @@
     }
   ],
   "vars": { 
-    "SCRYPT_N": "8192", 
+    "SCRYPT_N": "16384", 
     "COOKIE_SECURE": "true" 
   }
 }

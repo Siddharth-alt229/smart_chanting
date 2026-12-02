@@ -12,15 +12,16 @@ export const SCRYPT_R = 8;
 export const SCRYPT_P = 5;
 const SCRYPT_KEYLEN = 64;
 
-export function effectiveScryptN(configuredN?: number, isProduction = process.env.NODE_ENV === "production"): number {
-  const base = typeof configuredN === "number" && Number.isFinite(configuredN) && configuredN >= 1024
-    ? configuredN
+export function effectiveScryptN(configuredN?: number): number {
+  const candidate = typeof configuredN === "number" && Number.isFinite(configuredN)
+    ? Math.floor(configuredN)
     : DEFAULT_SCRYPT_N;
-  // 3.1: Never allow an env variable to weaken scrypt below OWASP baseline in production
-  if (isProduction) {
-    return Math.max(base, DEFAULT_SCRYPT_N);
+  // The locked baseline is enforced in every environment; NODE_ENV is not a security boundary.
+  const n = Math.max(candidate, DEFAULT_SCRYPT_N);
+  if ((n & (n - 1)) !== 0 || n > 1_048_576) {
+    throw new Error("SCRYPT_N must be a power of two between 16384 and 1048576");
   }
-  return base;
+  return n;
 }
 
 function parseStoredScryptHash(stored: string, fallbackN: number): {
@@ -50,13 +51,19 @@ export function hashPassword(
   const N = effectiveScryptN(scryptN);
   const salt = crypto.randomBytes(16).toString("hex");
   return new Promise((resolve, reject) => {
-    crypto.scrypt(password, salt, SCRYPT_KEYLEN, { N, r: SCRYPT_R, p: SCRYPT_P }, (err, derivedKey) => {
-      if (err) return reject(err);
-      resolve({
-        hash: `scrypt$${N}$${SCRYPT_R}$${SCRYPT_P}$${derivedKey.toString("hex")}`,
-        salt,
-      });
-    });
+    crypto.scrypt(
+      password,
+      salt,
+      SCRYPT_KEYLEN,
+      { N, r: SCRYPT_R, p: SCRYPT_P, maxmem: Math.max(32 * 1024 * 1024, 128 * N * SCRYPT_R + 1024 * 1024) },
+      (err, derivedKey) => {
+        if (err) return reject(err);
+        resolve({
+          hash: `scrypt$${N}$${SCRYPT_R}$${SCRYPT_P}$${derivedKey.toString("hex")}`,
+          salt,
+        });
+      },
+    );
   });
 }
 
@@ -73,7 +80,12 @@ export function verifyPassword(
       password,
       salt,
       SCRYPT_KEYLEN,
-      { N: parsed.N, r: parsed.r, p: parsed.p },
+      {
+        N: parsed.N,
+        r: parsed.r,
+        p: parsed.p,
+        maxmem: Math.max(32 * 1024 * 1024, 128 * parsed.N * parsed.r + 1024 * 1024),
+      },
       (err, derivedKey) => {
         if (err) return reject(err);
         const expectedBuf = Buffer.from(parsed.hex, "hex");

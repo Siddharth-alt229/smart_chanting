@@ -7,7 +7,7 @@ import {
   loadLiveDeviceAndMembership,
   requireDeviceRole,
 } from "../middleware/requireRole.ts";
-import { requireNonEmptyString } from "../middleware/validate.ts";
+import { requireNonEmptyString, requirePasswordString } from "../middleware/validate.ts";
 import { UserModel } from "../models/User.ts";
 import { InviteModel } from "../models/Invite.ts";
 import { softDeleteDevice } from "../services/device.ts";
@@ -69,7 +69,7 @@ export function createDevicesRouter(config: AppConfig): Router {
     "/:id",
     requireDeviceRole("root_admin", "id"),
     asyncHandler(async (req, res) => {
-      const password = requireNonEmptyString(req.body?.password, "password", 1, 200);
+      const password = requirePasswordString(req.body?.password, "password", 1, 200);
       const result = await softDeleteDevice({
         deviceId: String(req.params.id),
         actorUserId: String(req.auth!.user._id),

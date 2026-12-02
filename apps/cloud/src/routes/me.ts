@@ -4,7 +4,7 @@ import { Types } from "mongoose";
 import { intToRole } from "@smart-chanting/contracts/roles";
 import type { AppConfig } from "../config/env.ts";
 import { asyncHandler, AppError } from "../middleware/errors.ts";
-import { rejectImmutableUsername, requireNonEmptyString } from "../middleware/validate.ts";
+import { rejectImmutableUsername, requireNonEmptyString, requirePasswordString } from "../middleware/validate.ts";
 import { DeviceModel } from "../models/Device.ts";
 import { InviteModel } from "../models/Invite.ts";
 import { SessionModel } from "../models/Session.ts";
@@ -70,13 +70,13 @@ export function createMeRouter(config: AppConfig): Router {
   router.put(
     "/password",
     asyncHandler(async (req, res) => {
-      const currentPassword = requireNonEmptyString(
+      const currentPassword = requirePasswordString(
         req.body?.current_password,
         "current_password",
         1,
         200,
       );
-      const newPassword = requireNonEmptyString(req.body?.new_password, "new_password", 10, 200);
+      const newPassword = requirePasswordString(req.body?.new_password, "new_password", 10, 200);
       const u = req.auth!.user;
 
       const valid = await verifyPassword(
@@ -110,7 +110,7 @@ export function createMeRouter(config: AppConfig): Router {
   router.delete(
     "/",
     asyncHandler(async (req, res) => {
-      const password = requireNonEmptyString(req.body?.password, "password", 1, 200);
+      const password = requirePasswordString(req.body?.password, "password", 1, 200);
       const u = req.auth!.user;
 
       const valid = await verifyPassword(

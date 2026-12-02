@@ -46,7 +46,13 @@ export function parseEnv(env: Env): AppConfig {
     throw new Error("FINGERPRINT_AES_KEY_HEX must provide at least 16 bytes");
   }
 
-  const scryptN = Number(env.SCRYPT_N ?? "16384");
+  const configuredScryptN = Number(env.SCRYPT_N ?? "16384");
+  const scryptN = Number.isInteger(configuredScryptN) && configuredScryptN >= 16384
+    ? configuredScryptN
+    : 16384;
+  if ((scryptN & (scryptN - 1)) !== 0 || scryptN > 1_048_576) {
+    throw new Error("SCRYPT_N must be a power of two between 16384 and 1048576");
+  }
   return {
     mongodbUri: env.MONGODB_URI.trim(),
     jwtAccessSecret,

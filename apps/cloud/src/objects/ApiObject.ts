@@ -3,6 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import { httpServerHandler } from "cloudflare:node";
 import http from "node:http";
 import { createApp } from "../app.ts";
+import type { DurableRateLimitStorage } from "../middleware/rateLimit.ts";
 import { connectMongo } from "../config/db.ts";
 import { parseEnv, type Env } from "../config/env.ts";
 
@@ -13,7 +14,7 @@ export class ApiObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.config = parseEnv(env);
-    const app = createApp(this.config);
+    const app = createApp(this.config, ctx.storage as unknown as DurableRateLimitStorage);
     const server = http.createServer(app);
     server.listen(8080);
     this.handler = httpServerHandler({ port: 8080 }) as unknown as {

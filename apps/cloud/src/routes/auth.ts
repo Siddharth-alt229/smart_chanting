@@ -1,15 +1,14 @@
 // apps/cloud/src/routes/auth.ts
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import passport from "passport";
 import { Types } from "mongoose";
 import type { AppConfig } from "../config/env.ts";
 import { asyncHandler, AppError } from "../middleware/errors.ts";
 import {
   createLoginRateLimitMiddleware,
-  extractClientIp,
   type LoginRateLimiter,
 } from "../middleware/rateLimit.ts";
-import { requireNonEmptyString } from "../middleware/validate.ts";
+import { requireNonEmptyString, requirePasswordString } from "../middleware/validate.ts";
 import { DeviceModel } from "../models/Device.ts";
 import { UserModel, type UserDoc } from "../models/User.ts";
 import { SessionModel } from "../models/Session.ts";
@@ -33,7 +32,11 @@ function extractRefreshToken(req: { header: (name: string) => string | undefined
   return bodyRefresh || (cookieMatch ? decodeURIComponent(cookieMatch[1]) : "");
 }
 
-export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): Router {
+export function createAuthRouter(
+  config: AppConfig,
+  limiter: LoginRateLimiter,
+  authenticateMiddleware: RequestHandler,
+): Router {
   const router = Router();
 
   router.post(
@@ -43,7 +46,7 @@ export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): 
       const lastName = requireNonEmptyString(req.body?.last_name, "last_name", 1, 50);
       const username = requireNonEmptyString(req.body?.username, "username", 3, 30).toLowerCase();
       const email = requireNonEmptyString(req.body?.email, "email", 5, 120).toLowerCase();
-      const password = requireNonEmptyString(req.body?.password, "password", 10, 200);
+      const password = requirePasswordString(req.body?.password, "password", 10, 200);
 
       if (!/^[a-z0-9_.]{3,30}$/.test(username)) {
         throw new AppError(
@@ -93,17 +96,16 @@ export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): 
 
   router.post(
     "/login",
-    createLoginRateLimitMiddleware(limiter, (b) =>
-      typeof b.identifier === "string" ? b.identifier.trim().toLowerCase() : "",
-    ),
+    createLoginRateLimitMiddleware(limiter, async (b) => {
+      const identifier = typeof b.identifier === "string" ? b.identifier.trim().toLowerCase() : "";
+      if (!identifier) return [];
+      // Username and email aliases resolve to the same canonical account bucket.
+      const user = await UserModel.findOne({ $or: [{ username: identifier }, { email: identifier }] })
+        .select("username email")
+        .exec();
+      return user ? [String(user._id)] : [identifier];
+    }),
     (req, res, next) => {
-      const ip = extractClientIp(req.headers);
-      const acct =
-        typeof req.body?.identifier === "string"
-          ? req.body.identifier.trim().toLowerCase()
-          : "";
-      const keys = acct ? [`ip:${ip}`, `acct:${acct}`] : [`ip:${ip}`];
-
       passport.authenticate(
         "local",
         { session: false },
@@ -111,11 +113,11 @@ export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): 
           try {
             if (err) return next(err);
             if (!user) {
-              limiter.recordFailure(keys);
+              // The reserved attempt remains in the buckets on authentication failure.
               return next(new AppError(401, "UNAUTHENTICATED", "Invalid credentials"));
             }
 
-            limiter.clear(keys);
+            await limiter.refundSuccess(req.loginRateLimitKeys ?? []);
             const client = req.body?.client === "mobile" ? "mobile" : "web";
             const rawRefresh = randomTokenHex(32);
             const refreshHash = hmacSha256Hex(config.refreshTokenPepper, rawRefresh);
@@ -194,13 +196,17 @@ export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): 
       }
 
       const tokenHash = hmacSha256Hex(config.refreshTokenPepper, rawRefresh);
-      const existing = await SessionModel.findOne({ refresh_token_hash: tokenHash }).exec();
+      const existing = await SessionModel.findOne({
+        $or: [
+          { refresh_token_hash: tokenHash },
+          { previous_refresh_token_hashes: tokenHash },
+        ],
+      }).exec();
       if (!existing) {
         throw new AppError(401, "UNAUTHENTICATED", "Invalid refresh token");
       }
 
-      // P2 2.6: If session belongs to a soft-deleted device, return 410 DEVICE_DELETED
-      // before reuse detection so the tab knows to wipe.
+      // A deleted tab must learn that the device is gone before token-reuse handling.
       if (existing.device_id) {
         const device = await DeviceModel.findById(existing.device_id).exec();
         if (!device || device.deleted_at) {
@@ -208,11 +214,12 @@ export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): 
         }
       }
 
-      // Reuse detection: if already revoked or expired, revoke entire session family
-      if (existing.revoked_at || existing.expires_at.getTime() <= Date.now()) {
+      const now = new Date();
+      const isCurrentToken = existing.refresh_token_hash === tokenHash;
+      if (!isCurrentToken || existing.revoked_at || existing.expires_at.getTime() <= now.getTime()) {
         await SessionModel.updateMany(
           { family_id: existing.family_id, revoked_at: null },
-          { $set: { revoked_at: new Date() } },
+          { $set: { revoked_at: now } },
         );
         throw new AppError(
           401,
@@ -221,24 +228,36 @@ export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): 
         );
       }
 
-      existing.revoked_at = new Date();
-      await existing.save();
-
       const nextRawRefresh = randomTokenHex(32);
       const nextHash = hmacSha256Hex(config.refreshTokenPepper, nextRawRefresh);
       const ttlMs = existing.client === "web" ? THIRTY_DAYS_MS : NINETY_DAYS_MS;
+      const rotated = await SessionModel.findOneAndUpdate(
+        {
+          _id: existing._id,
+          refresh_token_hash: tokenHash,
+          revoked_at: null,
+          expires_at: { $gt: now },
+        },
+        {
+          $set: {
+            refresh_token_hash: nextHash,
+            expires_at: new Date(now.getTime() + ttlMs),
+            last_used_at: now,
+          },
+          $addToSet: { previous_refresh_token_hashes: tokenHash },
+        },
+        { new: true, runValidators: true },
+      ).exec();
 
-      const rotated = await SessionModel.create({
-        user_id: existing.user_id,
-        client: existing.client,
-        device_id: existing.device_id,
-        refresh_token_hash: nextHash,
-        family_id: existing.family_id,
-        expires_at: new Date(Date.now() + ttlMs),
-        revoked_at: null,
-        user_agent: existing.user_agent,
-        last_used_at: new Date(),
-      });
+      if (!rotated) {
+        // Another request won the compare-and-swap. The old token is now replayed;
+        // revoke the family rather than allowing two refresh branches.
+        await SessionModel.updateMany(
+          { family_id: existing.family_id, revoked_at: null },
+          { $set: { revoked_at: new Date() } },
+        );
+        throw new AppError(401, "TOKEN_EXPIRED", "Refresh token reuse detected; session family revoked");
+      }
 
       const accessPayload: Record<string, unknown> = {
         sub: String(existing.user_id),
@@ -272,8 +291,14 @@ export function createAuthRouter(config: AppConfig, limiter: LoginRateLimiter): 
 
   // P1 1.1: Remove session_id from body; revoke only the session proven by
   // refresh token (cookie or body) or caller's authenticated sessionId.
+  const optionalAuthenticate: RequestHandler = (req, res, next) => {
+    if (!req.header("authorization")) return next();
+    return authenticateMiddleware(req, res, next);
+  };
+
   router.post(
     "/logout",
+    optionalAuthenticate,
     asyncHandler(async (req, res) => {
       const rawRefresh = extractRefreshToken(req);
       let revoked = false;
