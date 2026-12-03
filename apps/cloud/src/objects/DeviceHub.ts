@@ -502,6 +502,14 @@ private async revoke(request: Request): Promise<Response> {
       }
 
       ws.serializeAttachment(attachment);
+
+      const latestConnection =
+        await this.ctx.storage.get<ConnectionRecord>("connection");
+
+      if (latestConnection?.connectionId !== attachment.connectionId) {
+        return;
+      }
+      
       await this.ctx.storage.put("lastStatus", {
         ...status,
         receivedAt: new Date().toISOString(),
