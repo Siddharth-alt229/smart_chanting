@@ -129,6 +129,16 @@ export class ApiObject extends DurableObject<Env> {
       );
     }
 
+    const device = await DeviceModel.findById(deviceId).exec();
+
+    if (!device || device.deleted_at) {
+      return jsonError(
+        410,
+        "DEVICE_DELETED",
+        "Device has been deleted",
+      );
+    }
+
     const session = await SessionModel.findOne({
       _id: new Types.ObjectId(sessionId),
       user_id: new Types.ObjectId(userId),
@@ -155,16 +165,6 @@ export class ApiObject extends DurableObject<Env> {
         401,
         "UNAUTHENTICATED",
         "User account no longer exists",
-      );
-    }
-
-    const device = await DeviceModel.findById(deviceId).exec();
-
-    if (!device || device.deleted_at) {
-      return jsonError(
-        410,
-        "DEVICE_DELETED",
-        "Device has been deleted",
       );
     }
 

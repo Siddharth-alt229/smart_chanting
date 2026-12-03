@@ -126,6 +126,7 @@ function parseAck(value: Record<string, unknown>): TabAckMessage | null {
 
 export class DeviceHub extends DurableObject<Env> {
   private readonly pending = new Map<string, PendingCommand>();
+  private readonly reservingCommandIds = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -299,7 +300,10 @@ export class DeviceHub extends DurableObject<Env> {
       });
     }
 
-    if (this.pending.has(commandId)) {
+    if (
+      this.pending.has(commandId) ||
+      this.reservingCommandIds.has(commandId)
+    ) {
       return json(409, {
         error: {
           code: "VALIDATION_FAILED",
@@ -309,11 +313,13 @@ export class DeviceHub extends DurableObject<Env> {
       });
     }
 
+    this.reservingCommandIds.add(commandId);
     const connection =
       await this.ctx.storage.get<ConnectionRecord>("connection");
 
     if (connection && connection.sessionId !== sessionId) {
       this.closeConnection(connection.connectionId, 4401, "Session is no longer current");
+      this.reservingCommandIds.delete(commandId);
       return json(409, {
         error: {
           code: "DEVICE_OFFLINE",
@@ -328,6 +334,7 @@ export class DeviceHub extends DurableObject<Env> {
       : null;
 
     if (!socket || !connection?.helloReceived || !this.isHealthy(socket)) {
+      this.reservingCommandIds.delete(commandId);
       return json(409, {
         error: {
           code: "DEVICE_OFFLINE",
@@ -337,7 +344,14 @@ export class DeviceHub extends DurableObject<Env> {
       });
     }
 
-    const seq = await this.nextSequence();
+    let seq: number;
+
+    try {
+      seq = await this.nextSequence();
+    } catch (error) {
+      this.reservingCommandIds.delete(commandId);
+      throw error;
+    }
     const command = {
       kind: "command",
       seq,
@@ -352,6 +366,7 @@ export class DeviceHub extends DurableObject<Env> {
         resolve(json(504, {
           error: {
             code: "DEVICE_OFFLINE",
+            message: "Tablet did not acknowledge the command in time",
             details: { reason: "ACK_TIMEOUT" },
           },
         }));
@@ -365,6 +380,8 @@ export class DeviceHub extends DurableObject<Env> {
         resolve(response);
       },
     });
+
+      this.reservingCommandIds.delete(commandId);
 
       try {
         socket.send(JSON.stringify(command));
