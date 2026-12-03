@@ -8,6 +8,7 @@ import { loadLiveDeviceAndMembership } from "../middleware/requireRole.ts";
 import { SessionModel } from "../models/Session.ts";
 import {
   getHubStatus,
+  lockHubDevice,
   sendHubCommand,
   type DeviceHubNamespace,
 } from "../services/deviceHub.ts";
@@ -27,6 +28,7 @@ export function createPlaybackRouter(
     "/:id/status",
     asyncHandler(async (req, res) => {
       const deviceId = String(req.params.id);
+
       await loadLiveDeviceAndMembership(
         deviceId,
         String(req.auth!.user._id),
@@ -41,6 +43,8 @@ export function createPlaybackRouter(
       }).exec();
 
       if (!tabSession) {
+        await lockHubDevice(hub, deviceId);
+
         res.json({
           online: false,
           locked: true,
@@ -71,6 +75,7 @@ export function createPlaybackRouter(
     "/:id/commands",
     asyncHandler(async (req, res) => {
       const deviceId = String(req.params.id);
+
       await loadLiveDeviceAndMembership(
         deviceId,
         String(req.auth!.user._id),
@@ -116,6 +121,7 @@ export function createPlaybackRouter(
       }).exec();
 
       if (!tabSession) {
+        await lockHubDevice(hub, deviceId);
         throw new AppError(423, "DEVICE_LOCKED", "Tablet is logged out");
       }
 
@@ -129,7 +135,11 @@ export function createPlaybackRouter(
       });
 
       const payload = await result.json().catch(() => ({
-        error: { code: "INTERNAL_ERROR" },
+        error: {
+          code: "INTERNAL_ERROR",
+          message: "Device hub returned an invalid response",
+          details: {},
+        },
       })) as Record<string, unknown>;
 
       res.status(result.status).json(payload);

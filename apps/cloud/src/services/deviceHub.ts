@@ -87,6 +87,13 @@ export async function revokeHubSession(
   await notifyHub(namespace, deviceId, { sessionId });
 }
 
+export async function lockHubDevice(
+  namespace: DeviceHubNamespace,
+  deviceId: string,
+): Promise<void> {
+  await notifyHub(namespace, deviceId, { noLiveSession: true });
+}
+
 export async function deleteHubDevice(
   namespace: DeviceHubNamespace,
   deviceId: string,

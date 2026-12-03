@@ -181,7 +181,10 @@ export async function rekeyDevice(params: {
   newPublicKey: string;
   newFingerprintHash?: string;
   config: AppConfig;
-}): Promise<DeviceDoc> {
+}): Promise<{
+  device: DeviceDoc;
+  deletedDeviceIds: string[];
+}> {
   const actor = await UserModel.findById(params.actorUserId).exec();
   if (!actor) {
     throw new AppError(401, "UNAUTHENTICATED", "User not found");
@@ -206,7 +209,8 @@ export async function rekeyDevice(params: {
   const dbSession = await mongoose.startSession();
   try {
     let updatedDevice!: DeviceDoc;
-    await dbSession.withTransaction(async () => {
+    let deletedDeviceIds: string[] = [];    await dbSession.withTransaction(async () => {
+      deletedDeviceIds = [];
       const device = await DeviceModel.findById(deviceOid).session(dbSession).exec();
       if (!device) {
         throw new AppError(404, "NOT_FOUND", "Device not found");
@@ -243,6 +247,7 @@ export async function rekeyDevice(params: {
         }
         conflicting.deleted_at = now;
         await conflicting.save({ session: dbSession });
+        deletedDeviceIds.push(String(conflicting._id));
         await UserModel.updateMany(
           { "linked_devices.device_ID": conflicting._id },
           { $pull: { linked_devices: { device_ID: conflicting._id } } },
@@ -269,7 +274,10 @@ export async function rekeyDevice(params: {
       updatedDevice = device;
     });
 
-    return updatedDevice;
+    return {
+      device: updatedDevice,
+      deletedDeviceIds,
+    };
   } finally {
     await dbSession.endSession();
   }

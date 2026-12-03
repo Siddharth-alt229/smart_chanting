@@ -293,7 +293,18 @@ export class DeviceHub extends DurableObject<Env> {
       return json(422, {
         error: {
           code: "NOT_APPLICABLE",
+          message: "Unsupported command type",
           details: { reason: "UNSUPPORTED_COMMAND" },
+        },
+      });
+    }
+
+    if (this.pending.has(commandId)) {
+      return json(409, {
+        error: {
+          code: "VALIDATION_FAILED",
+          message: "A command with this ID is already pending",
+          details: { reason: "DUPLICATE_COMMAND_ID" },
         },
       });
     }
@@ -303,7 +314,13 @@ export class DeviceHub extends DurableObject<Env> {
 
     if (connection && connection.sessionId !== sessionId) {
       this.closeConnection(connection.connectionId, 4401, "Session is no longer current");
-      return json(409, { error: { code: "DEVICE_OFFLINE" } });
+      return json(409, {
+        error: {
+          code: "DEVICE_OFFLINE",
+          message: "Tablet is offline",
+          details: {},
+        },
+      });
     }
 
     const socket = connection?.sessionId === sessionId
@@ -311,7 +328,13 @@ export class DeviceHub extends DurableObject<Env> {
       : null;
 
     if (!socket || !connection?.helloReceived || !this.isHealthy(socket)) {
-      return json(409, { error: { code: "DEVICE_OFFLINE" } });
+      return json(409, {
+        error: {
+          code: "DEVICE_OFFLINE",
+          message: "Tablet is offline",
+          details: {},
+        },
+      });
     }
 
     const seq = await this.nextSequence();
@@ -348,77 +371,133 @@ export class DeviceHub extends DurableObject<Env> {
       } catch {
         clearTimeout(timeout);
         this.pending.delete(commandId);
-        resolve(json(409, { error: { code: "DEVICE_OFFLINE" } }));
+        resolve(json(409, {
+            error: {
+            code: "DEVICE_OFFLINE",
+            message: "Tablet is offline",
+            details: {},
+          },
+        }));
       }
     });
   }
 
-private async revoke(request: Request): Promise<Response> {
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return json(400, { error: "VALIDATION_FAILED" });
-  }
-
-  if (!isRecord(body)) {
-    return json(400, { error: "VALIDATION_FAILED" });
-  }
-
-  const sessionId =
-    typeof body.sessionId === "string" ? body.sessionId : null;
-  const deviceDeleted = body.deviceDeleted === true;
-
-  if (sessionId !== null && !/^[a-f\d]{24}$/i.test(sessionId)) {
-    return json(400, { error: "INVALID_SESSION_ID" });
-  }
-
-  if (!deviceDeleted && sessionId === null) {
-    return json(400, { error: "INVALID_SESSION_ID" });
-  }
-
-  for (const ws of this.ctx.getWebSockets()) {
-    const attachment =
-      ws.deserializeAttachment() as ConnectionAttachment | null;
-
-    if (!attachment) continue;
-
-    if (!deviceDeleted && attachment.sessionId !== sessionId) {
-      continue;
-    }
+  private async revoke(request: Request): Promise<Response> {
+    let body: unknown;
 
     try {
-      ws.close(
-        deviceDeleted ? 4410 : 4401,
-        deviceDeleted ? "Device deleted" : "Session revoked",
-      );
+      body = await request.json();
     } catch {
-      // Ignore sockets already closing.
+      return json(400, {
+        error: {
+          code: "VALIDATION_FAILED",
+          message: "Invalid JSON body",
+          details: {},
+        },
+      });
     }
-  }
 
-  for (const [commandId, pending] of this.pending) {
-    if (deviceDeleted || pending.sessionId === sessionId) {
-      this.pending.delete(commandId);
-
-      pending.resolve(
-        deviceDeleted
-          ? json(410, {
-              error: {
-                code: "DEVICE_DELETED",
-              },
-            })
-          : json(423, {
-              error: {
-                code: "DEVICE_LOCKED",
-              },
-            }),
-      );
+    if (!isRecord(body)) {
+      return json(400, {
+        error: {
+          code: "VALIDATION_FAILED",
+          message: "Invalid request body",
+          details: {},
+        },
+      });
     }
-  }
 
-  return json(200, { revoked: true });
-}
+    const sessionId =
+      typeof body.sessionId === "string" ? body.sessionId : null;
+    const deviceDeleted = body.deviceDeleted === true;
+    const noLiveSession = body.noLiveSession === true;
+
+    if (sessionId !== null && !/^[a-f\d]{24}$/i.test(sessionId)) {
+      return json(400, {
+        error: {
+          code: "VALIDATION_FAILED",
+          message: "Invalid session ID",
+          details: {},
+        },
+      });
+    }
+
+    const operationCount =
+      Number(sessionId !== null) +
+      Number(deviceDeleted) +
+      Number(noLiveSession);
+
+    if (operationCount !== 1) {
+      return json(400, {
+        error: {
+          code: "VALIDATION_FAILED",
+          message: "Specify exactly one revocation operation",
+          details: {},
+        },
+      });
+    }
+
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment =
+        ws.deserializeAttachment() as ConnectionAttachment | null;
+
+      if (!attachment) continue;
+
+      if (
+        !deviceDeleted &&
+        !noLiveSession &&
+        attachment.sessionId !== sessionId
+      ) {
+        continue;
+      }
+
+      try {
+        ws.close(
+          deviceDeleted ? 4410 : 4401,
+          deviceDeleted
+            ? "Device deleted"
+            : noLiveSession
+              ? "No live tab session"
+              : "Session revoked",
+        );
+      } catch {
+        // Ignore sockets already closing.
+      }
+    }
+
+    for (const [commandId, pending] of this.pending) {
+      if (
+        deviceDeleted ||
+        noLiveSession ||
+        pending.sessionId === sessionId
+      ) {
+        this.pending.delete(commandId);
+
+        pending.resolve(
+          deviceDeleted
+            ? json(410, {
+                error: {
+                  code: "DEVICE_DELETED",
+                  message: "Device has been deleted",
+                  details: {},
+                },
+              })
+            : json(423, {
+                error: {
+                  code: "DEVICE_LOCKED",
+                  message: "Tablet session is no longer active",
+                  details: {},
+                },
+              }),
+        );
+      }
+    }
+
+    return json(200, {
+      revoked: true,
+      details: {},
+    });
+  }
 
   private async nextSequence(): Promise<number> {
     const current = (await this.ctx.storage.get<number>("sequence")) ?? 0;
@@ -509,7 +588,7 @@ private async revoke(request: Request): Promise<Response> {
       if (latestConnection?.connectionId !== attachment.connectionId) {
         return;
       }
-      
+
       await this.ctx.storage.put("lastStatus", {
         ...status,
         receivedAt: new Date().toISOString(),
@@ -563,6 +642,7 @@ private async revoke(request: Request): Promise<Response> {
         pending.resolve(json(422, {
           error: {
             code: "NOT_APPLICABLE",
+            message: "Tablet rejected the command",
             details: { reason: ack.reason ?? "COMMAND_REJECTED" },
           },
         }));

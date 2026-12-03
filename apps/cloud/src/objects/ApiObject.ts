@@ -34,7 +34,6 @@ function jsonError(
 
 export class ApiObject extends DurableObject<Env> {
   private readonly config;
-  private readonly env: Env;
   private readonly handler: {
     fetch: (req: Request) => Promise<Response>;
   };
@@ -42,7 +41,6 @@ export class ApiObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
 
-    this.env = env;
     this.config = parseEnv(env);
 
     const app = createApp(

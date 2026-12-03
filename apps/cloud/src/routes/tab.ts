@@ -27,7 +27,10 @@ import {
 } from "../utils/crypto.ts";
 
 import type { DeviceHubNamespace } from "../services/deviceHub.ts";
-import { revokeHubSession } from "../services/deviceHub.ts";
+import {
+  deleteHubDevice,
+  revokeHubSession,
+} from "../services/deviceHub.ts";
 
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -300,6 +303,10 @@ export function createTabRouter(
         config,
       });
 
+      for (const deletedDeviceId of updated.deletedDeviceIds) {
+        await deleteHubDevice(hub, deletedDeviceId);
+      }
+
       if (tabSessionToRevoke) {
         await revokeHubSession(
           hub,
@@ -309,8 +316,8 @@ export function createTabRouter(
       }
 
       res.status(200).json({
-        id: String(updated._id),
-        device_name: updated.device_name,
+        id: String(updated.device._id),
+        device_name: updated.device.device_name,
         rekeyed: true,
       });
     }),
