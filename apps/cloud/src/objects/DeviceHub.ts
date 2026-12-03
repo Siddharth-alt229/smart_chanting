@@ -381,25 +381,15 @@ export class DeviceHub extends DurableObject<Env> {
       const attachment =
       ws.deserializeAttachment() as ConnectionAttachment | null;
 
-      if (!attachment) {
-        this.closeProtocolError(ws);
-        return;
-      }
+      for (const ws of this.ctx.getWebSockets()) {
+        const attachment =
+        ws.deserializeAttachment() as ConnectionAttachment | null;
 
-      // Reject messages from sockets that have been superseded.
-      const currentConnection =
-        await this.ctx.storage.get<ConnectionRecord>("connection");
+        if (!attachment) continue;
 
-      if (currentConnection?.connectionId !== attachment.connectionId) {
-        try {
-          ws.close(4409, "Connection has been replaced");
-        } catch {
-          // Ignore sockets already closing.
+        if (!deviceDeleted && attachment.sessionId !== sessionId) {
+          continue;
         }
-        return;
-      }
-
-      attachment.lastMessageAt = Date.now();
 
       try {
         ws.close(
@@ -470,6 +460,19 @@ export class DeviceHub extends DurableObject<Env> {
 
     if (!attachment) {
       this.closeProtocolError(ws);
+      return;
+    }
+
+    // Reject messages from sockets that have been superseded.
+    const currentConnection =
+      await this.ctx.storage.get<ConnectionRecord>("connection");
+
+    if (currentConnection?.connectionId !== attachment.connectionId) {
+      try {
+        ws.close(4409, "Connection has been replaced");
+      } catch {
+        // Ignore sockets already closing.
+      }
       return;
     }
 
