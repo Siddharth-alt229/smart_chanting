@@ -379,12 +379,27 @@ export class DeviceHub extends DurableObject<Env> {
 
     for (const ws of this.ctx.getWebSockets()) {
       const attachment =
-        ws.deserializeAttachment() as ConnectionAttachment | null;
+      ws.deserializeAttachment() as ConnectionAttachment | null;
 
-      if (!attachment) continue;
-      if (!deviceDeleted && sessionId && attachment.sessionId !== sessionId) {
-        continue;
+      if (!attachment) {
+        this.closeProtocolError(ws);
+        return;
       }
+
+      // Reject messages from sockets that have been superseded.
+      const currentConnection =
+        await this.ctx.storage.get<ConnectionRecord>("connection");
+
+      if (currentConnection?.connectionId !== attachment.connectionId) {
+        try {
+          ws.close(4409, "Connection has been replaced");
+        } catch {
+          // Ignore sockets already closing.
+        }
+        return;
+      }
+
+      attachment.lastMessageAt = Date.now();
 
       try {
         ws.close(
@@ -505,7 +520,11 @@ export class DeviceHub extends DurableObject<Env> {
       ws.serializeAttachment(attachment);
 
       const pending = this.pending.get(ack.commandId);
-      if (!pending || pending.seq !== ack.seq) {
+      if (
+        !pending ||
+        pending.seq !== ack.seq ||
+        pending.sessionId !== attachment.sessionId
+      ) {
         // A late acknowledgement for a timed-out command is harmless.
         return;
       }
