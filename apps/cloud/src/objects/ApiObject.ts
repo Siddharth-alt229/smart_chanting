@@ -48,6 +48,7 @@ export class ApiObject extends DurableObject<Env> {
     const app = createApp(
       this.config,
       ctx.storage as unknown as DurableRateLimitStorage,
+      this.env.DEVICE_HUB,
     );
 
     const server = http.createServer(app);

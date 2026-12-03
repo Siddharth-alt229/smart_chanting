@@ -1,0 +1,140 @@
+
+// apps/cloud/src/routes/playback.ts
+import { Router } from "express";
+import { Types } from "mongoose";
+import type { AppConfig } from "../config/env.ts";
+import { asyncHandler, AppError } from "../middleware/errors.ts";
+import { loadLiveDeviceAndMembership } from "../middleware/requireRole.ts";
+import { SessionModel } from "../models/Session.ts";
+import {
+  getHubStatus,
+  sendHubCommand,
+  type DeviceHubNamespace,
+} from "../services/deviceHub.ts";
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+export function createPlaybackRouter(
+  _config: AppConfig,
+  hub: DeviceHubNamespace,
+): Router {
+  const router = Router();
+
+  router.get(
+    "/:id/status",
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      await loadLiveDeviceAndMembership(
+        deviceId,
+        String(req.auth!.user._id),
+      );
+
+      const now = new Date();
+      const tabSession = await SessionModel.findOne({
+        device_id: new Types.ObjectId(deviceId),
+        client: "tab",
+        revoked_at: null,
+        expires_at: { $gt: now },
+      }).exec();
+
+      if (!tabSession) {
+        res.json({
+          online: false,
+          locked: true,
+          volume: null,
+          volumeSteps: null,
+          reportedAt: null,
+        });
+        return;
+      }
+
+      const status = await getHubStatus(
+        hub,
+        deviceId,
+        String(tabSession._id),
+      );
+
+      res.json({
+        online: status.online,
+        locked: false,
+        volume: status.volume,
+        volumeSteps: status.volumeSteps,
+        reportedAt: status.reportedAt,
+      });
+    }),
+  );
+
+  router.post(
+    "/:id/commands",
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      await loadLiveDeviceAndMembership(
+        deviceId,
+        String(req.auth!.user._id),
+      );
+
+      const { commandId, type, args } = req.body ?? {};
+
+      if (!isUuid(commandId) || !args || typeof args !== "object" || Array.isArray(args)) {
+        throw new AppError(400, "VALIDATION_FAILED", "Invalid command request");
+      }
+
+      if (
+        type === "setVolume" &&
+        (!Number.isInteger(args.level) || args.level < 0 || args.level > 100)
+      ) {
+        throw new AppError(400, "VALIDATION_FAILED", "level must be an integer from 0 to 100");
+      }
+
+      if (
+        type === "adjustVolume" &&
+        (!Number.isInteger(args.delta) ||
+          args.delta < -100 ||
+          args.delta > 100 ||
+          args.delta === 0)
+      ) {
+        throw new AppError(400, "VALIDATION_FAILED", "delta must be a non-zero integer from -100 to 100");
+      }
+
+      if (type !== "setVolume" && type !== "adjustVolume") {
+        throw new AppError(
+          422,
+          "NOT_APPLICABLE",
+          "Unsupported command type",
+          { reason: "UNSUPPORTED_COMMAND" },
+        );
+      }
+
+      const tabSession = await SessionModel.findOne({
+        device_id: new Types.ObjectId(deviceId),
+        client: "tab",
+        revoked_at: null,
+        expires_at: { $gt: new Date() },
+      }).exec();
+
+      if (!tabSession) {
+        throw new AppError(423, "DEVICE_LOCKED", "Tablet is logged out");
+      }
+
+      const result = await sendHubCommand(hub, deviceId, {
+        sessionId: String(tabSession._id),
+        commandId,
+        type,
+        args: type === "setVolume"
+          ? { level: args.level }
+          : { delta: args.delta },
+      });
+
+      const payload = await result.json().catch(() => ({
+        error: { code: "INTERNAL_ERROR" },
+      })) as Record<string, unknown>;
+
+      res.status(result.status).json(payload);
+    }),
+  );
+
+  return router;
+}

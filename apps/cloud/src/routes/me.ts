@@ -18,8 +18,13 @@ import { UserModel } from "../models/User.ts";
 import { acceptInvite, declineInvite } from "../services/invite.ts";
 import { deleteAccountTransactional } from "../services/membership.ts";
 import { hashPassword, verifyPassword } from "../utils/crypto.ts";
+import type { DeviceHubNamespace } from "../services/deviceHub.ts";
+import { revokeHubSession } from "../services/deviceHub.ts";
 
-export function createMeRouter(config: AppConfig): Router {
+export function createMeRouter(
+  config: AppConfig,
+  hub: DeviceHubNamespace,
+): Router {
   const router = Router();
 
   router.get(
@@ -121,6 +126,12 @@ export function createMeRouter(config: AppConfig): Router {
       u.password_salt = salt;
       await u.save();
 
+      const sessionsBeingRevoked = await SessionModel.find({
+        user_id: u._id,
+        _id: { $ne: new Types.ObjectId(req.auth!.sessionId) },
+        revoked_at: null,
+      }).exec();
+
       await SessionModel.updateMany(
         {
           user_id: u._id,
@@ -129,6 +140,16 @@ export function createMeRouter(config: AppConfig): Router {
         },
         { $set: { revoked_at: new Date() } },
       );
+
+      for (const session of sessionsBeingRevoked) {
+        if (session.client === "tab" && session.device_id) {
+          await revokeHubSession(
+            hub,
+            String(session.device_id),
+            String(session._id),
+          );
+        }
+      }
 
       res.json({ updated: true });
     }),
@@ -151,7 +172,23 @@ export function createMeRouter(config: AppConfig): Router {
         throw new AppError(401, "UNAUTHENTICATED", "Invalid password");
       }
 
+      const tabSessions = await SessionModel.find({
+        user_id: u._id,
+        client: "tab",
+        revoked_at: null,
+      }).exec();
+
       await deleteAccountTransactional(u._id);
+
+      for (const session of tabSessions) {
+        if (session.device_id) {
+          await revokeHubSession(
+            hub,
+            String(session.device_id),
+            String(session._id),
+          );
+        }
+      }
 
       res.json({ deleted: true });
     }),
@@ -188,6 +225,12 @@ export function createMeRouter(config: AppConfig): Router {
         throw new AppError(400, "VALIDATION_FAILED", "Invalid session id");
       }
 
+      const sessionToRevoke = await SessionModel.findOne({
+        _id: new Types.ObjectId(sid),
+        user_id: req.auth!.user._id,
+        revoked_at: null,
+      }).exec();
+
       const updated = await SessionModel.findOneAndUpdate(
         {
           _id: new Types.ObjectId(sid),
@@ -200,6 +243,14 @@ export function createMeRouter(config: AppConfig): Router {
 
       if (!updated) {
         throw new AppError(404, "NOT_FOUND", "Session not found");
+      }
+
+      if (sessionToRevoke?.client === "tab" && sessionToRevoke.device_id) {
+        await revokeHubSession(
+          hub,
+          String(sessionToRevoke.device_id),
+          String(sessionToRevoke._id),
+        );
       }
 
       res.json({ revoked: true, id: String(updated._id) });

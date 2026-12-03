@@ -26,12 +26,16 @@ import {
   verifyPassword,
 } from "../utils/crypto.ts";
 
+import type { DeviceHubNamespace } from "../services/deviceHub.ts";
+import { revokeHubSession } from "../services/deviceHub.ts";
+
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
 
 export function createTabRouter(
   config: AppConfig,
   limiter: LoginRateLimiter,
   authenticateMiddleware: RequestHandler,
+  hub: DeviceHubNamespace,
 ): Router {
   const router = Router();
 
@@ -107,6 +111,13 @@ export function createTabRouter(
 
       // Replace the one live tab session transactionally. The partial unique index
       // on (device_id, client) is the final guard against concurrent logins.
+
+      const previousTabSession = await SessionModel.findOne({
+        device_id: device._id,
+        client: "tab",
+        revoked_at: null,
+      }).exec();
+
       const rawRefresh = randomTokenHex(32);
       const refreshHash = hmacSha256Hex(config.refreshTokenPepper, rawRefresh);
       const dbSession = await mongoose.startSession();
@@ -144,6 +155,13 @@ export function createTabRouter(
         throw err;
       } finally {
         await dbSession.endSession();
+        if (previousTabSession) {
+          await revokeHubSession(
+            hub,
+            String(device._id),
+            String(previousTabSession._id),
+          );
+        }
       }
       if (!tabSession) throw new AppError(500, "VALIDATION_FAILED", "Could not create tablet session");
 
@@ -193,7 +211,21 @@ export function createTabRouter(
         sessionQuery.device_id = new Types.ObjectId(req.auth.deviceId);
       }
 
-      await SessionModel.updateOne(sessionQuery, { $set: { revoked_at: new Date() } }).exec();
+      const sessionToRevoke = await SessionModel.findOne(sessionQuery).exec();
+
+      await SessionModel.updateOne(
+        sessionQuery,
+        { $set: { revoked_at: new Date() } },
+      ).exec();
+
+      if (sessionToRevoke?.device_id) {
+        await revokeHubSession(
+          hub,
+          String(sessionToRevoke.device_id),
+          String(sessionToRevoke._id),
+        );
+      }
+
       res.status(200).json({ logged_out: true });
     }),
   );
@@ -253,6 +285,12 @@ export function createTabRouter(
         hmacKey: config.fingerprintHmacKey,
       });
 
+      const tabSessionToRevoke = await SessionModel.findOne({
+        device_id: new Types.ObjectId(deviceId),
+        client: "tab",
+        revoked_at: null,
+      }).exec();
+
       const updated = await rekeyDevice({
         deviceId,
         actorUserId: String(req.auth.user._id),
@@ -261,6 +299,14 @@ export function createTabRouter(
         newFingerprintHash,
         config,
       });
+
+      if (tabSessionToRevoke) {
+        await revokeHubSession(
+          hub,
+          deviceId,
+          String(tabSessionToRevoke._id),
+        );
+      }
 
       res.status(200).json({
         id: String(updated._id),

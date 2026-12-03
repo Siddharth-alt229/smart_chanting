@@ -9,9 +9,15 @@ import { createAuthRouter } from "./routes/auth.ts";
 import { createDevicesRouter } from "./routes/devices.ts";
 import { createMeRouter } from "./routes/me.ts";
 import { createTabRouter } from "./routes/tab.ts";
+import { createPlaybackRouter } from "./routes/playback.ts";
+import type { DeviceHubNamespace } from "./services/deviceHub.ts";
 
-export function createApp(config: AppConfig, rateLimitStorage?: DurableRateLimitStorage) {
-  const app = express();
+export function createApp(config: AppConfig, rateLimitStorage?: DurableRateLimitStorage, deviceHub?: DeviceHubNamespace,) {
+    const app = createApp(
+      this.config,
+      ctx.storage as unknown as DurableRateLimitStorage,
+      this.env.DEVICE_HUB,
+    );
   app.use(express.json({ limit: "1mb" }));
 
   const passportInstance = configurePassport(config.scryptN);
@@ -25,9 +31,21 @@ export function createApp(config: AppConfig, rateLimitStorage?: DurableRateLimit
   });
 
   app.use("/api/v1/auth", createAuthRouter(config, loginLimiter, authenticate));
-  app.use("/api/v1/me", authenticate, createMeRouter(config));
-  app.use("/api/v1/tab", createTabRouter(config, loginLimiter, authenticate));
-  app.use("/api/v1/devices", authenticate, createDevicesRouter(config));
+  app.use("/api/v1/me", authenticate, createMeRouter(config, deviceHub));
+  app.use("/api/v1/tab", createTabRouter(config, loginLimiter, authenticate, deviceHub));
+
+  // Mount playback before the general devices router.
+  app.use(
+    "/api/v1/devices",
+    authenticate,
+    createPlaybackRouter(config, deviceHub),
+  );
+
+  app.use(
+    "/api/v1/devices",
+    authenticate,
+    createDevicesRouter(config, deviceHub),
+  );
 
   app.use(errorMiddleware);
   return app;

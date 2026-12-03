@@ -1,3 +1,4 @@
+
 // apps/cloud/src/objects/DeviceHub.ts
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../config/env.ts";
@@ -5,8 +6,18 @@ import type { Env } from "../config/env.ts";
 interface ConnectionAttachment {
   deviceId: string;
   sessionId: string;
+  connectionId: string;
   helloReceived: boolean;
   appVersion?: string;
+  lastMessageAt: number;
+}
+
+interface ConnectionRecord {
+  deviceId: string;
+  sessionId: string;
+  connectionId: string;
+  connectedAt: string;
+  helloReceived: boolean;
 }
 
 interface TabStatusMessage {
@@ -30,6 +41,21 @@ interface TabAckMessage {
   reason?: string;
 }
 
+interface PendingCommand {
+  seq: number;
+  resolve: (response: Response) => void;
+}
+
+function json(
+  status: number,
+  body: Record<string, unknown>,
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -39,7 +65,9 @@ function isIntegerInRange(
   min: number,
   max: number,
 ): value is number {
-  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+  return Number.isInteger(value) &&
+    (value as number) >= min &&
+    (value as number) <= max;
 }
 
 function parseStatus(value: Record<string, unknown>): TabStatusMessage | null {
@@ -96,11 +124,13 @@ function parseAck(value: Record<string, unknown>): TabAckMessage | null {
 }
 
 export class DeviceHub extends DurableObject<Env> {
+  private readonly pending = new Map<string, PendingCommand>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
 
-    // The tab sends the plain-text application heartbeat "ping".
-    // Cloudflare responds without waking the hibernating Durable Object.
+    // The tab sends plain-text "ping"; Cloudflare answers without waking
+    // this Durable Object.
     this.ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair("ping", "pong"),
     );
@@ -109,24 +139,39 @@ export class DeviceHub extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
-    if (url.pathname !== "/connect" || request.method !== "GET") {
-      return new Response("Not Found", { status: 404 });
+    if (url.pathname === "/connect" && request.method === "GET") {
+      return this.connect(request);
     }
 
+    if (url.pathname === "/status" && request.method === "GET") {
+      const sessionId = url.searchParams.get("sessionId") ?? "";
+      if (!/^[a-f\d]{24}$/i.test(sessionId)) {
+        return json(400, { error: "INVALID_SESSION_ID" });
+      }
+      return this.readStatus(sessionId);
+    }
+
+    if (url.pathname === "/command" && request.method === "POST") {
+      return this.executeCommand(request);
+    }
+
+    if (url.pathname === "/revoke" && request.method === "POST") {
+      return this.revoke(request);
+    }
+
+    return new Response("Not Found", { status: 404 });
+  }
+
+  private async connect(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("WebSocket upgrade required", { status: 426 });
     }
 
-    // These headers are created by ApiObject after authenticating the JWT
-    // and checking the live database session. They are never copied from
-    // the original client request.
-    const deviceId = request.headers.get("x-hub-device-id");
-    const sessionId = request.headers.get("x-hub-session-id");
+    const deviceId = request.headers.get("x-hub-device-id") ?? "";
+    const sessionId = request.headers.get("x-hub-session-id") ?? "";
 
     if (
-      !deviceId ||
       !/^[a-f\d]{24}$/i.test(deviceId) ||
-      !sessionId ||
       !/^[a-f\d]{24}$/i.test(sessionId)
     ) {
       return new Response("Invalid internal connection metadata", {
@@ -134,33 +179,40 @@ export class DeviceHub extends DurableObject<Env> {
       });
     }
 
-    // This Durable Object represents exactly one device. Replace any
-    // previously accepted tab socket before accepting the new one.
+    // A new authenticated tab connection supersedes every old socket.
     for (const existing of this.ctx.getWebSockets()) {
       try {
         existing.close(4409, "Replaced by newer connection");
       } catch {
-        // A socket already closing does not prevent the replacement.
+        // Ignore sockets already closing.
       }
     }
 
     const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair);
-
-    this.ctx.acceptWebSocket(server);
+    const client = pair[0];
+    const server = pair[1];
+    const connectionId = crypto.randomUUID();
 
     const attachment: ConnectionAttachment = {
       deviceId,
       sessionId,
+      connectionId,
       helloReceived: false,
+      lastMessageAt: Date.now(),
     };
-    server.serializeAttachment(attachment);
 
-    await this.ctx.storage.put("connection", {
+    server.serializeAttachment(attachment);
+    this.ctx.acceptWebSocket(server);
+
+    const record: ConnectionRecord = {
       deviceId,
       sessionId,
+      connectionId,
       connectedAt: new Date().toISOString(),
-    });
+      helloReceived: false,
+    };
+
+    await this.ctx.storage.put("connection", record);
 
     return new Response(null, {
       status: 101,
@@ -168,11 +220,182 @@ export class DeviceHub extends DurableObject<Env> {
     });
   }
 
-  async nextSequence(): Promise<number> {
-    const current =
-      (await this.ctx.storage.get<number>("sequence")) ?? 0;
-    const next = current + 1;
+  private async readStatus(sessionId: string): Promise<Response> {
+    const connection = await this.ctx.storage.get<ConnectionRecord>("connection");
 
+    if (connection && connection.sessionId !== sessionId) {
+      this.closeConnection(connection.connectionId, 4401, "Session is no longer current");
+    }
+
+    const lastStatus =
+      await this.ctx.storage.get<StoredTabStatus>("lastStatus");
+
+    const socket = connection?.sessionId === sessionId
+      ? this.findSocket(connection.connectionId)
+      : null;
+
+    const online = Boolean(
+      socket &&
+      connection?.helloReceived &&
+      this.isHealthy(socket),
+    );
+
+    return json(200, {
+      online,
+      volume: lastStatus?.volume ?? null,
+      volumeSteps: lastStatus?.volumeSteps ?? null,
+      // This is the server receipt timestamp, not the tab's reportedAt.
+      reportedAt: lastStatus?.receivedAt ?? null,
+    });
+  }
+
+  private async executeCommand(request: Request): Promise<Response> {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return json(400, { error: "VALIDATION_FAILED" });
+    }
+
+    if (!isRecord(body)) {
+      return json(400, { error: "VALIDATION_FAILED" });
+    }
+
+    const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
+    const commandId = typeof body.commandId === "string" ? body.commandId : "";
+    const type = body.type;
+    const args = body.args;
+
+    if (
+      !/^[a-f\d]{24}$/i.test(sessionId) ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(commandId) ||
+      !isRecord(args)
+    ) {
+      return json(400, { error: "VALIDATION_FAILED" });
+    }
+
+    if (
+      type === "setVolume" &&
+      !isIntegerInRange(args.level, 0, 100)
+    ) {
+      return json(400, { error: "VALIDATION_FAILED" });
+    }
+
+    if (
+      type === "adjustVolume" &&
+      (!isIntegerInRange(args.delta, -100, 100) || args.delta === 0)
+    ) {
+      return json(400, { error: "VALIDATION_FAILED" });
+    }
+
+    if (type !== "setVolume" && type !== "adjustVolume") {
+      return json(422, {
+        error: {
+          code: "NOT_APPLICABLE",
+          details: { reason: "UNSUPPORTED_COMMAND" },
+        },
+      });
+    }
+
+    const connection =
+      await this.ctx.storage.get<ConnectionRecord>("connection");
+
+    if (connection && connection.sessionId !== sessionId) {
+      this.closeConnection(connection.connectionId, 4401, "Session is no longer current");
+      return json(409, { error: { code: "DEVICE_OFFLINE" } });
+    }
+
+    const socket = connection?.sessionId === sessionId
+      ? this.findSocket(connection.connectionId)
+      : null;
+
+    if (!socket || !connection?.helloReceived || !this.isHealthy(socket)) {
+      return json(409, { error: { code: "DEVICE_OFFLINE" } });
+    }
+
+    const seq = await this.nextSequence();
+    const command = {
+      kind: "command",
+      seq,
+      commandId,
+      type,
+      args,
+    };
+
+    return new Promise<Response>((resolve) => {
+      const timeout = setTimeout(() => {
+        this.pending.delete(commandId);
+        resolve(json(504, {
+          error: {
+            code: "DEVICE_OFFLINE",
+            details: { reason: "ACK_TIMEOUT" },
+          },
+        }));
+      }, 5_000);
+
+      this.pending.set(commandId, {
+        seq,
+        resolve: (response) => {
+          clearTimeout(timeout);
+          resolve(response);
+        },
+      });
+
+      try {
+        socket.send(JSON.stringify(command));
+      } catch {
+        clearTimeout(timeout);
+        this.pending.delete(commandId);
+        resolve(json(409, { error: { code: "DEVICE_OFFLINE" } }));
+      }
+    });
+  }
+
+  private async revoke(request: Request): Promise<Response> {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return json(400, { error: "VALIDATION_FAILED" });
+    }
+
+    if (!isRecord(body)) {
+      return json(400, { error: "VALIDATION_FAILED" });
+    }
+
+    const sessionId =
+      typeof body.sessionId === "string" ? body.sessionId : null;
+    const deviceDeleted = body.deviceDeleted === true;
+
+    if (sessionId !== null && !/^[a-f\d]{24}$/i.test(sessionId)) {
+      return json(400, { error: "INVALID_SESSION_ID" });
+    }
+
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment =
+        ws.deserializeAttachment() as ConnectionAttachment | null;
+
+      if (!attachment) continue;
+      if (!deviceDeleted && sessionId && attachment.sessionId !== sessionId) {
+        continue;
+      }
+
+      try {
+        ws.close(
+          deviceDeleted ? 4410 : 4401,
+          deviceDeleted ? "Device deleted" : "Session revoked",
+        );
+      } catch {
+        // Ignore sockets already closing.
+      }
+    }
+
+    return json(200, { revoked: true });
+  }
+
+  private async nextSequence(): Promise<number> {
+    const current = (await this.ctx.storage.get<number>("sequence")) ?? 0;
+    const next = current + 1;
     await this.ctx.storage.put("sequence", next);
     return next;
   }
@@ -181,11 +404,7 @@ export class DeviceHub extends DurableObject<Env> {
     ws: WebSocket,
     message: string | ArrayBuffer,
   ): Promise<void> {
-    if (message === "ping") {
-      // Normally handled by the configured auto-response. Keep this guard
-      // so a runtime-delivered heartbeat is not treated as a protocol error.
-      return;
-    }
+    if (message === "ping") return;
 
     if (typeof message !== "string" || message.length > 16_384) {
       this.closeProtocolError(ws);
@@ -213,6 +432,8 @@ export class DeviceHub extends DurableObject<Env> {
       return;
     }
 
+    attachment.lastMessageAt = Date.now();
+
     if (!attachment.helloReceived) {
       if (
         parsed.kind !== "hello" ||
@@ -229,13 +450,7 @@ export class DeviceHub extends DurableObject<Env> {
       attachment.appVersion = parsed.appVersion;
       ws.serializeAttachment(attachment);
 
-      await this.ctx.storage.put("connection", {
-        deviceId: attachment.deviceId,
-        sessionId: attachment.sessionId,
-        connectedAt: new Date().toISOString(),
-        appVersion: parsed.appVersion,
-        helloReceived: true,
-      });
+      await this.updateConnectionHello(attachment);
       return;
     }
 
@@ -246,14 +461,11 @@ export class DeviceHub extends DurableObject<Env> {
         return;
       }
 
-      // receivedAt is the cloud's receipt time. reportedAt is retained
-      // separately as the timestamp supplied by the tablet.
-      const stored: StoredTabStatus = {
+      ws.serializeAttachment(attachment);
+      await this.ctx.storage.put("lastStatus", {
         ...status,
         receivedAt: new Date().toISOString(),
-      };
-
-      await this.ctx.storage.put("lastStatus", stored);
+      } satisfies StoredTabStatus);
       return;
     }
 
@@ -264,10 +476,42 @@ export class DeviceHub extends DurableObject<Env> {
         return;
       }
 
-      await this.ctx.storage.put("lastAck", {
-        ...ack,
-        receivedAt: new Date().toISOString(),
-      });
+      ws.serializeAttachment(attachment);
+
+      const pending = this.pending.get(ack.commandId);
+      if (!pending || pending.seq !== ack.seq) {
+        // A late acknowledgement for a timed-out command is harmless.
+        return;
+      }
+
+      const lastStatus =
+        await this.ctx.storage.get<StoredTabStatus>("lastStatus");
+
+      if (lastStatus) {
+        await this.ctx.storage.put("lastStatus", {
+          ...lastStatus,
+          volume: ack.volume,
+          receivedAt: new Date().toISOString(),
+        });
+      }
+
+      if (ack.ok) {
+        pending.resolve(json(200, {
+          commandId: ack.commandId,
+          seq: ack.seq,
+          ok: true,
+          volume: ack.volume,
+        }));
+      } else {
+        pending.resolve(json(422, {
+          error: {
+            code: "NOT_APPLICABLE",
+            details: { reason: ack.reason ?? "COMMAND_REJECTED" },
+          },
+        }));
+      }
+
+      this.pending.delete(ack.commandId);
       return;
     }
 
@@ -285,13 +529,11 @@ export class DeviceHub extends DurableObject<Env> {
 
     if (!attachment) return;
 
-    const current = await this.ctx.storage.get<{
-      sessionId: string;
-    }>("connection");
+    const current =
+      await this.ctx.storage.get<ConnectionRecord>("connection");
 
-    // An old socket closing after a replacement must not clear the new
-    // connection's state.
-    if (current?.sessionId === attachment.sessionId) {
+    // Compare the unique connection ID, not just the session ID.
+    if (current?.connectionId === attachment.connectionId) {
       await this.ctx.storage.delete("connection");
     }
   }
@@ -300,7 +542,58 @@ export class DeviceHub extends DurableObject<Env> {
     try {
       ws.close(1011, "WebSocket error");
     } catch {
-      // The socket may already be closed.
+      // Ignore an already-closed socket.
+    }
+  }
+
+  private async updateConnectionHello(
+    attachment: ConnectionAttachment,
+  ): Promise<void> {
+    const current =
+      await this.ctx.storage.get<ConnectionRecord>("connection");
+
+    if (current?.connectionId !== attachment.connectionId) return;
+
+    await this.ctx.storage.put("connection", {
+      ...current,
+      helloReceived: true,
+    });
+  }
+
+  private findSocket(connectionId: string): WebSocket | null {
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment =
+        ws.deserializeAttachment() as ConnectionAttachment | null;
+      if (attachment?.connectionId === connectionId) return ws;
+    }
+    return null;
+  }
+
+  private isHealthy(ws: WebSocket): boolean {
+    const attachment =
+      ws.deserializeAttachment() as ConnectionAttachment | null;
+
+    if (!attachment?.helloReceived) return false;
+
+    const autoResponseAt =
+      this.ctx.getWebSocketAutoResponseTimestamp(ws) ?? 0;
+    const lastSeen = Math.max(attachment.lastMessageAt, autoResponseAt);
+
+    return Date.now() - lastSeen <= 75_000;
+  }
+
+  private closeConnection(
+    connectionId: string,
+    code: number,
+    reason: string,
+  ): void {
+    const ws = this.findSocket(connectionId);
+    if (!ws) return;
+
+    try {
+      ws.close(code, reason);
+    } catch {
+      // Ignore an already-closed socket.
     }
   }
 

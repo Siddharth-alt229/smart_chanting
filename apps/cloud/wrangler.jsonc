@@ -1,4 +1,3 @@
-// apps/cloud/wrangler.jsonc
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "smart-chanting-cloud",
@@ -14,6 +13,10 @@
       {
         "name": "API_OBJECT",
         "class_name": "ApiObject"
+      },
+      {
+        "name": "DEVICE_HUB",
+        "class_name": "DeviceHub"
       }
     ]
   },
@@ -21,10 +24,14 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["ApiObject"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["DeviceHub"]
     }
   ],
-  "vars": { 
-    "SCRYPT_N": "16384", 
-    "COOKIE_SECURE": "true" 
+  "vars": {
+    "SCRYPT_N": "16384",
+    "COOKIE_SECURE": "true"
   }
 }

@@ -1,5 +1,6 @@
 // apps/cloud/src/routes/devices.ts
 import { Router } from "express";
+import { Types } from "mongoose";
 import { intToRole } from "@smart-chanting/contracts/roles";
 import type { AppConfig } from "../config/env.ts";
 import { asyncHandler, AppError, assertObjectId } from "../middleware/errors.ts";
@@ -23,9 +24,17 @@ import {
   createServiceToken,
   revokeServiceToken,
 } from "../services/token.ts";
+import { SessionModel } from "../models/Session.ts";
+import type { DeviceHubNamespace } from "../services/deviceHub.ts";
+import {
+  deleteHubDevice,
+  revokeHubSession,
+} from "../services/deviceHub.ts";
 
-export function createDevicesRouter(config: AppConfig): Router {
-  const router = Router();
+export function createDevicesRouter(
+  config: AppConfig,
+  hub: DeviceHubNamespace,
+): Router {  const router = Router();
 
   router.get(
     "/:id",
@@ -76,6 +85,9 @@ export function createDevicesRouter(config: AppConfig): Router {
         password,
         config,
       });
+
+      await deleteHubDevice(hub, String(req.params.id));
+
       res.json({ id: String(req.params.id), ...result });
     }),
   );
@@ -126,12 +138,41 @@ export function createDevicesRouter(config: AppConfig): Router {
       ) {
         throw new AppError(400, "VALIDATION_FAILED", "Invalid role value");
       }
+
+      const { device } = await loadLiveDeviceAndMembership(
+        String(req.params.id),
+        String(req.auth!.user._id),
+      );
+
+      const targetMember = device.users.find(
+        (member) => String(member.user_id) === String(req.params.userId),
+      );
+
+      const tabSessionToRevoke =
+        requestedRole === "regular" || requestedRole === 0
+          ? await SessionModel.findOne({
+              user_id: req.params.userId,
+              device_id: device._id,
+              client: "tab",
+              revoked_at: null,
+            }).exec()
+          : null;
+
       const result = await changeMemberRole({
         deviceId: String(req.params.id),
         targetUserId: String(req.params.userId),
         actorUserId: String(req.auth!.user._id),
         requestedRole,
       });
+
+      if (targetMember && targetMember.role !== 0 && tabSessionToRevoke) {
+        await revokeHubSession(
+          hub,
+          String(device._id),
+          String(tabSessionToRevoke._id),
+        );
+      }
+
       res.json(result);
     }),
   );
@@ -142,11 +183,27 @@ export function createDevicesRouter(config: AppConfig): Router {
       assertObjectId(String(req.params.id), "id");
       assertObjectId(String(req.params.userId), "userId");
 
+      const tabSessionToRevoke = await SessionModel.findOne({
+        user_id: req.params.userId,
+        device_id: new Types.ObjectId(String(req.params.id)),
+        client: "tab",
+        revoked_at: null,
+      }).exec();
+
       const result = await removeOrLeaveMember({
         deviceId: String(req.params.id),
         targetUserId: String(req.params.userId),
         actorUserId: String(req.auth!.user._id),
       });
+
+      if (tabSessionToRevoke) {
+        await revokeHubSession(
+          hub,
+          String(req.params.id),
+          String(tabSessionToRevoke._id),
+        );
+      }
+      
       res.json(result);
     }),
   );
