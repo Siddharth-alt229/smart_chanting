@@ -538,7 +538,12 @@ private async revoke(request: Request): Promise<Response> {
           receivedAt: new Date().toISOString(),
         });
       }
+      const latestConnection =
+        await this.ctx.storage.get<ConnectionRecord>("connection");
 
+      if (latestConnection?.connectionId !== attachment.connectionId) {
+        return;
+      }
       if (ack.ok) {
         pending.resolve(json(200, {
           commandId: ack.commandId,
