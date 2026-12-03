@@ -4,3 +4,11 @@ node_modules/
 apps/cloud/node_modules
 apps/cloud/.wrangler
 apps/web/node_modules
+apps/tab-android/.gradle/
+apps/tab-android/build/
+apps/tab-android/**/build/
+apps/tab-android/local.properties
+apps/tab-android/.idea/
+apps/tab-android/*.iml
+apps/tab-android/*.keystore
+apps/tab-android/*.jks

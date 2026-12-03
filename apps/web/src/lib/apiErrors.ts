@@ -1,13 +1,15 @@
 ﻿import type { ApiErrorPayload, ErrorCode } from "@smart-chanting/contracts/errors";
 
+export type ErrorContext = "login" | "register" | "profile" | "logout" | "default";
+
 export class ApiError extends Error {
   public readonly status: number;
-  public readonly code: ErrorCode | "UNKNOWN_ERROR";
+  public readonly code: ErrorCode | "NETWORK_ERROR" | "UNKNOWN_ERROR";
   public readonly details: Record<string, unknown>;
 
   constructor(
     status: number,
-    code: ErrorCode | "UNKNOWN_ERROR",
+    code: ErrorCode | "NETWORK_ERROR" | "UNKNOWN_ERROR",
     message: string,
     details: Record<string, unknown> = {},
   ) {
@@ -27,7 +29,11 @@ export function isApiErrorPayload(value: unknown): value is ApiErrorPayload {
   return typeof err.code === "string" && typeof err.message === "string";
 }
 
-export function toApiError(status: number, body: unknown, fallbackMessage = "Request failed"): ApiError {
+export function toApiError(
+  status: number,
+  body: unknown,
+  fallbackMessage = "Something went wrong. Please try again.",
+): ApiError {
   if (isApiErrorPayload(body)) {
     return new ApiError(
       status,
@@ -37,6 +43,149 @@ export function toApiError(status: number, body: unknown, fallbackMessage = "Req
     );
   }
   return new ApiError(status, "UNKNOWN_ERROR", fallbackMessage, {});
+}
+
+export function getUserFriendlyErrorMessage(
+  error: unknown,
+  context: ErrorContext = "default",
+): string {
+  if (!error) return "";
+
+  if (error instanceof ApiError) {
+    if (error.code === "NETWORK_ERROR") {
+      return "Unable to connect. Check your internet connection and try again.";
+    }
+
+    switch (error.code) {
+      case "UNAUTHENTICATED":
+        if (context === "login") {
+          return "Invalid username or password.";
+        }
+        return "Your session has expired. Please sign in again.";
+
+      case "TOKEN_EXPIRED":
+        if (context === "logout") {
+          return "Your session token was already expired.";
+        }
+        return "Your session has expired. Please sign in again.";
+
+      case "USERNAME_TAKEN":
+        return "This username is already taken. Please choose another.";
+
+      case "EMAIL_TAKEN":
+        if (context === "profile") {
+          return "This email address is already associated with another account.";
+        }
+        return "An account with this email address already exists.";
+
+      case "VALIDATION_FAILED": {
+        const field = typeof error.details.field === "string" ? error.details.field : null;
+        if (field === "email") {
+          return "Please enter a valid email address.";
+        }
+        if (context === "register") {
+          return "Please enter a valid email address and check the other fields.";
+        }
+        if (context === "profile") {
+          return "Please enter a valid email address and check your profile details.";
+        }
+        return "Please check the information you entered.";
+      }
+
+      case "RATE_LIMITED":
+        return "Too many attempts. Please wait before trying again.";
+
+      case "FORBIDDEN":
+        return "You do not have permission to perform this action.";
+
+      case "NOT_FOUND":
+        return "The requested resource could not be found.";
+
+      case "SOLE_ROOT_ADMIN":
+        return "Action blocked because every live device must retain at least one root_admin.";
+
+      case "INVITE_NOT_PENDING":
+        return "This invitation is no longer pending.";
+
+      case "ALREADY_MEMBER":
+        return "This user is already a member of the device.";
+
+      case "DEVICE_DELETED":
+        return "This device has been deleted.";
+
+      case "DEVICE_OFFLINE":
+        return "This device is currently offline.";
+
+      case "DEVICE_LOCKED":
+        return "This device is currently locked.";
+
+      default:
+        return "Unable to complete the request. Please try again.";
+    }
+  }
+
+  if (typeof error === "string") {
+    return error;
+  }
+
+  return "Unable to complete the request. Please try again.";
+}
+
+export function extractFieldError(
+  error: unknown,
+  context: ErrorContext = "default",
+): { field: string; message: string } | null {
+  if (!(error instanceof ApiError)) return null;
+
+  if (error.code === "USERNAME_TAKEN") {
+    return {
+      field: "username",
+      message: getUserFriendlyErrorMessage(error, context),
+    };
+  }
+
+  if (error.code === "EMAIL_TAKEN") {
+    return {
+      field: "email",
+      message: getUserFriendlyErrorMessage(error, context),
+    };
+  }
+
+  if (error.code === "VALIDATION_FAILED") {
+    const field = typeof error.details.field === "string" ? error.details.field : null;
+    if (!field) return null;
+
+    const min = typeof error.details.min === "number" ? error.details.min : null;
+    const max = typeof error.details.max === "number" ? error.details.max : null;
+
+    if (field === "email") {
+      return { field: "email", message: "Please enter a valid email address." };
+    }
+    if (min !== null && max !== null) {
+      return {
+        field,
+        message: `Must be between ${min} and ${max} characters.`,
+      };
+    }
+    if (min !== null) {
+      return {
+        field,
+        message: `Must be at least ${min} characters.`,
+      };
+    }
+    if (max !== null) {
+      return {
+        field,
+        message: `Must be at most ${max} characters.`,
+      };
+    }
+    return {
+      field,
+      message: "Please check this value.",
+    };
+  }
+
+  return null;
 }
 
 export function decodeJwtSid(token: string | null): string | null {

@@ -17,7 +17,7 @@ export function configurePassport(scryptN: number): passport.PassportStatic {
         try {
           const normalized = String(identifier).trim().toLowerCase();
           const user: UserDoc | null = await UserModel.findOne({
-            $or: [{ username: normalized }, { email: normalized }],
+            username: normalized,
           }).exec();
 
           if (!user) {

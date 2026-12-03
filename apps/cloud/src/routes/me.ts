@@ -1,10 +1,16 @@
+
 // apps/cloud/src/routes/me.ts
 import { Router } from "express";
 import { Types } from "mongoose";
 import { intToRole } from "@smart-chanting/contracts/roles";
 import type { AppConfig } from "../config/env.ts";
 import { asyncHandler, AppError } from "../middleware/errors.ts";
-import { rejectImmutableUsername, requireNonEmptyString, requirePasswordString } from "../middleware/validate.ts";
+import {
+  rejectImmutableUsername,
+  requireEmailString,
+  requireNonEmptyString,
+  requirePasswordString,
+} from "../middleware/validate.ts";
 import { DeviceModel } from "../models/Device.ts";
 import { InviteModel } from "../models/Invite.ts";
 import { SessionModel } from "../models/Session.ts";
@@ -20,6 +26,7 @@ export function createMeRouter(config: AppConfig): Router {
     "/",
     asyncHandler(async (req, res) => {
       const u = req.auth!.user;
+
       res.json({
         id: String(u._id),
         first_name: u.first_name,
@@ -38,23 +45,34 @@ export function createMeRouter(config: AppConfig): Router {
     rejectImmutableUsername,
     asyncHandler(async (req, res) => {
       const u = req.auth!.user;
+
       if (req.body?.first_name !== undefined) {
         u.first_name = requireNonEmptyString(req.body.first_name, "first_name", 1, 50);
       }
+
       if (req.body?.last_name !== undefined) {
         u.last_name = requireNonEmptyString(req.body.last_name, "last_name", 1, 50);
       }
+
       if (req.body?.email !== undefined) {
-        const nextEmail = requireNonEmptyString(req.body.email, "email", 5, 120).toLowerCase();
+        const nextEmail = requireEmailString(req.body.email);
+
         if (nextEmail !== u.email) {
-          const taken = await UserModel.exists({ email: nextEmail, _id: { $ne: u._id } });
+          const taken = await UserModel.exists({
+            email: nextEmail,
+            _id: { $ne: u._id },
+          });
+
           if (taken) {
             throw new AppError(409, "EMAIL_TAKEN", "Email is already in use");
           }
+
           u.email = nextEmail;
         }
       }
+
       await u.save();
+
       res.json({
         id: String(u._id),
         first_name: u.first_name,
@@ -76,7 +94,14 @@ export function createMeRouter(config: AppConfig): Router {
         1,
         200,
       );
-      const newPassword = requirePasswordString(req.body?.new_password, "new_password", 10, 200);
+
+      const newPassword = requirePasswordString(
+        req.body?.new_password,
+        "new_password",
+        10,
+        200,
+      );
+
       const u = req.auth!.user;
 
       const valid = await verifyPassword(
@@ -85,11 +110,13 @@ export function createMeRouter(config: AppConfig): Router {
         u.password_salt,
         config.scryptN,
       );
+
       if (!valid) {
         throw new AppError(401, "UNAUTHENTICATED", "Current password is incorrect");
       }
 
       const { hash, salt } = await hashPassword(newPassword, config.scryptN);
+
       u.password_hash = hash;
       u.password_salt = salt;
       await u.save();
@@ -119,6 +146,7 @@ export function createMeRouter(config: AppConfig): Router {
         u.password_salt,
         config.scryptN,
       );
+
       if (!valid) {
         throw new AppError(401, "UNAUTHENTICATED", "Invalid password");
       }
@@ -155,17 +183,25 @@ export function createMeRouter(config: AppConfig): Router {
     "/sessions/:id",
     asyncHandler(async (req, res) => {
       const sid = String(req.params.id);
+
       if (!Types.ObjectId.isValid(sid)) {
         throw new AppError(400, "VALIDATION_FAILED", "Invalid session id");
       }
+
       const updated = await SessionModel.findOneAndUpdate(
-        { _id: new Types.ObjectId(sid), user_id: req.auth!.user._id, revoked_at: null },
+        {
+          _id: new Types.ObjectId(sid),
+          user_id: req.auth!.user._id,
+          revoked_at: null,
+        },
         { $set: { revoked_at: new Date() } },
         { new: true },
       ).exec();
+
       if (!updated) {
         throw new AppError(404, "NOT_FOUND", "Session not found");
       }
+
       res.json({ revoked: true, id: String(updated._id) });
     }),
   );
@@ -175,16 +211,20 @@ export function createMeRouter(config: AppConfig): Router {
     asyncHandler(async (req, res) => {
       const u = req.auth!.user;
       const deviceIds = u.linked_devices.map((ld) => ld.device_ID);
+
       const devices = await DeviceModel.find({
         _id: { $in: deviceIds },
         deleted_at: null,
       }).exec();
 
       const byId = new Map(devices.map((d) => [String(d._id), d]));
+
       const items = u.linked_devices
         .map((ld) => {
           const dev = byId.get(String(ld.device_ID));
+
           if (!dev) return null;
+
           return {
             device_ID: String(ld.device_ID),
             role: intToRole(ld.role),
@@ -224,7 +264,11 @@ export function createMeRouter(config: AppConfig): Router {
   router.post(
     "/invites/:id/accept",
     asyncHandler(async (req, res) => {
-      const result = await acceptInvite(String(req.params.id), String(req.auth!.user._id));
+      const result = await acceptInvite(
+        String(req.params.id),
+        String(req.auth!.user._id),
+      );
+
       res.json(result);
     }),
   );
@@ -232,7 +276,11 @@ export function createMeRouter(config: AppConfig): Router {
   router.post(
     "/invites/:id/decline",
     asyncHandler(async (req, res) => {
-      const inv = await declineInvite(String(req.params.id), String(req.auth!.user._id));
+      const inv = await declineInvite(
+        String(req.params.id),
+        String(req.auth!.user._id),
+      );
+
       res.json({ id: String(inv._id), status: inv.status });
     }),
   );

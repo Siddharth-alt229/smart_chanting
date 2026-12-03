@@ -1,3 +1,4 @@
+
 // apps/cloud/src/models/User.ts
 import mongoose, { Schema, Types, type Document } from "mongoose";
 
@@ -29,8 +30,20 @@ const LinkedDeviceSchema = new Schema<LinkedDeviceEntry>(
 
 const UserSchema = new Schema<UserDoc>(
   {
-    first_name: { type: String, required: true, minlength: 1, maxlength: 50, trim: true },
-    last_name: { type: String, required: true, minlength: 1, maxlength: 50, trim: true },
+    first_name: {
+      type: String,
+      required: true,
+      minlength: 1,
+      maxlength: 50,
+      trim: true,
+    },
+    last_name: {
+      type: String,
+      required: true,
+      minlength: 1,
+      maxlength: 50,
+      trim: true,
+    },
     username: {
       type: String,
       required: true,
@@ -39,7 +52,16 @@ const UserSchema = new Schema<UserDoc>(
       lowercase: true,
       match: /^[a-z0-9_.]{3,30}$/,
     },
-    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    email: {
+      type: String,
+      required: true,
+      unique: true,
+      lowercase: true,
+      trim: true,
+      match: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
+      minlength: 5,
+      maxlength: 120,
+    },
     email_verified: { type: Boolean, default: false },
     password_hash: { type: String, required: true },
     password_salt: { type: String, required: true },

@@ -1,16 +1,21 @@
 ﻿import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api, refreshSession, setSessionInvalidatedHandler } from "../../lib/api";
-import { authStore } from "../../lib/authStore";
+import { ApiError } from "../../lib/apiErrors";
+import { type AuthState, authStore } from "../../lib/authStore";
 import type { LoginResponse, LoginUserSummary, UserPublicDTO } from "../../types/contracts";
-import type { AuthState } from "../../lib/authStore"; // or "../../lib/authStore" depending on your extension style
+
+interface LogoutOutcome {
+  endpointCompleted: boolean;
+  warning?: string;
+}
 
 interface AuthContextValue {
   isBootstrapping: boolean;
   isAuthenticated: boolean;
   accessToken: string | null;
   user: LoginUserSummary | null;
-  login: (identifier: string, password: string) => Promise<void>;
-  logout: () => Promise<{ remoteRevoked: boolean; warning?: string }>;
+  login: (username: string, password: string) => Promise<void>;
+  logout: () => Promise<LogoutOutcome>;
   refreshProfileSummary: (profile: UserPublicDTO) => void;
   forceLoggedOut: () => void;
 }
@@ -57,7 +62,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             email: me.email,
           });
         } catch {
-          // If /me fails during bootstrap, ProtectedRoute or API calls will surface auth state cleanly
+          // Handled cleanly by subsequent protected calls
         }
       }
       if (active) {
@@ -69,13 +74,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const login = useCallback(async (identifier: string, password: string) => {
-    // Password is never trimmed, lowercased, or transformed
+  const login = useCallback(async (username: string, password: string) => {
+    // Request key remains "identifier", containing username only; password is sent unmodified.
     const res = await api<LoginResponse>("/auth/login", {
       method: "POST",
       skipAuth: true,
       body: JSON.stringify({
-        identifier: identifier.trim(),
+        identifier: username.trim().toLowerCase(),
         password,
         client: "web",
       }),
@@ -88,20 +93,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   }, []);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(async (): Promise<LogoutOutcome> => {
     try {
+      // Send credentials ("include" for HttpOnly sc_refresh_token cookie) + current Bearer token if present.
+      // Do not pre-refresh, do not retry on 401/TOKEN_EXPIRED, and suppress global redirect during logout.
       await api<unknown>("/auth/logout", {
         method: "POST",
         skipRetry: true,
+        suppressUnauthorizedRedirect: true,
       });
       authStore.clear();
-      return { remoteRevoked: true };
-    } catch {
+      return { endpointCompleted: true };
+    } catch (err) {
       authStore.clear();
+      if (err instanceof ApiError && err.code === "NETWORK_ERROR") {
+        return {
+          endpointCompleted: false,
+          warning:
+            "Signed out on this browser, but we could not reach the server to confirm remote session revocation.",
+        };
+      }
       return {
-        remoteRevoked: false,
+        endpointCompleted: false,
         warning:
-          "Local session state was cleared, but the server did not confirm remote session revocation.",
+          "Signed out on this browser, but the server did not confirm session revocation.",
       };
     }
   }, []);

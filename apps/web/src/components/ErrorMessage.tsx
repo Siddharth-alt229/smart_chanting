@@ -1,16 +1,25 @@
 ﻿import React from "react";
-import { ApiError, formatSoleRootAdminDevices } from "../lib/apiErrors";
+import {
+  ApiError,
+  type ErrorContext,
+  formatSoleRootAdminDevices,
+  getUserFriendlyErrorMessage,
+} from "../lib/apiErrors";
 
 interface ErrorMessageProps {
   error: unknown;
+  context?: ErrorContext;
   fallback?: string;
 }
 
 export const ErrorMessage: React.FC<ErrorMessageProps> = ({
   error,
-  fallback = "An unexpected error occurred.",
+  context = "default",
+  fallback = "Unable to complete the request. Please try again.",
 }) => {
   if (!error) return null;
+
+  const friendlyMessage = getUserFriendlyErrorMessage(error, context) || fallback;
 
   if (error instanceof ApiError) {
     const blockingDevices =
@@ -19,8 +28,10 @@ export const ErrorMessage: React.FC<ErrorMessageProps> = ({
     return (
       <div role="alert" className="sc-alert sc-alert-error">
         <div className="sc-alert-header">
-          <strong>{error.message || fallback}</strong>
-          <span className="sc-code-badge">{error.code}</span>
+          <strong>{friendlyMessage}</strong>
+          {error.code !== "NETWORK_ERROR" && error.code !== "UNKNOWN_ERROR" && (
+            <span className="sc-code-badge">{error.code}</span>
+          )}
         </div>
         {error.code === "SOLE_ROOT_ADMIN" && (
           <div className="sc-alert-body">
@@ -38,17 +49,13 @@ export const ErrorMessage: React.FC<ErrorMessageProps> = ({
             )}
           </div>
         )}
-        {error.code === "RATE_LIMITED" && (
-          <p className="sc-alert-body">Too many attempts. Wait briefly before retrying.</p>
-        )}
       </div>
     );
   }
 
-  const message = error instanceof Error ? error.message : fallback;
   return (
     <div role="alert" className="sc-alert sc-alert-error">
-      <strong>{message || fallback}</strong>
+      <strong>{friendlyMessage}</strong>
     </div>
   );
 };

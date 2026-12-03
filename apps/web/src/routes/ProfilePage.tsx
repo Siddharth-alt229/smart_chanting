@@ -1,14 +1,14 @@
 ﻿import React, { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
+import { extractFieldError } from "../lib/apiErrors";
 import { useAuth } from "../features/auth/AuthContext";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { LoadingState } from "../components/LoadingState";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import type {
-  ChangePasswordResponse,
-  UserPublicDTO,
-} from "../types/contracts";
+import type { ChangePasswordResponse, UserPublicDTO } from "../types/contracts";
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const ProfilePage: React.FC = () => {
   const { refreshProfileSummary, forceLoggedOut } = useAuth();
@@ -22,6 +22,7 @@ export const ProfilePage: React.FC = () => {
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
+  const [profileFieldErrors, setProfileFieldErrors] = useState<Record<string, string>>({});
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileError, setProfileError] = useState<unknown>(null);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
@@ -66,36 +67,52 @@ export const ProfilePage: React.FC = () => {
     setProfileError(null);
     setProfileSuccess(null);
 
-    if (firstName.trim().length < 1 || firstName.trim().length > 50) {
-      setProfileError("First name must be 1 to 50 characters.");
-      return;
+    const nextFieldErrors: Record<string, string> = {};
+    const trimmedFirst = firstName.trim();
+    const trimmedLast = lastName.trim();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (trimmedFirst.length < 1 || trimmedFirst.length > 50) {
+      nextFieldErrors.first_name = "First name must be 1 to 50 characters.";
     }
-    if (lastName.trim().length < 1 || lastName.trim().length > 50) {
-      setProfileError("Last name must be 1 to 50 characters.");
-      return;
+    if (trimmedLast.length < 1 || trimmedLast.length > 50) {
+      nextFieldErrors.last_name = "Last name must be 1 to 50 characters.";
     }
-    if (!email.trim() || !email.trim().includes("@")) {
-      setProfileError("Valid email is required.");
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
+      nextFieldErrors.email = "Please enter a valid email address.";
+    }
+
+    setProfileFieldErrors(nextFieldErrors);
+    if (Object.keys(nextFieldErrors).length > 0) {
       return;
     }
 
+    setEmail(normalizedEmail);
     setProfileSaving(true);
     try {
-      const updated = await api<UserPublicDTO>("/me", {
+      await api<UserPublicDTO>("/me", {
         method: "PATCH",
         body: JSON.stringify({
-          first_name: firstName.trim(),
-          last_name: lastName.trim(),
-          email: email.trim().toLowerCase(),
+          first_name: trimmedFirst,
+          last_name: trimmedLast,
+          email: normalizedEmail,
         }),
       });
-      setProfile(updated);
-      setFirstName(updated.first_name);
-      setLastName(updated.last_name);
-      setEmail(updated.email);
-      refreshProfileSummary(updated);
+      const freshProfile = await api<UserPublicDTO>("/me");
+      setProfile(freshProfile);
+      setFirstName(freshProfile.first_name);
+      setLastName(freshProfile.last_name);
+      setEmail(freshProfile.email);
+      refreshProfileSummary(freshProfile);
       setProfileSuccess("Profile updated.");
     } catch (err) {
+      const mappedField = extractFieldError(err, "profile");
+      if (mappedField) {
+        setProfileFieldErrors((prev) => ({
+          ...prev,
+          [mappedField.field]: mappedField.message,
+        }));
+      }
       setProfileError(err);
     } finally {
       setProfileSaving(false);
@@ -179,7 +196,7 @@ export const ProfilePage: React.FC = () => {
     return (
       <section className="sc-section">
         <h1>Account Profile</h1>
-        <ErrorMessage error={loadError ?? "Unable to load profile."} />
+        <ErrorMessage error={loadError ?? "Unable to load profile."} context="profile" />
         <button type="button" className="sc-btn sc-btn-secondary" onClick={() => void loadProfile()}>
           Retry
         </button>
@@ -195,7 +212,7 @@ export const ProfilePage: React.FC = () => {
         <h2>Profile Details</h2>
         <dl className="sc-meta-grid">
           <div>
-            <dt>Username (immutable)</dt>
+            <dt>Username (immutable sign-in ID)</dt>
             <dd>@{profile.username}</dd>
           </div>
           <div>
@@ -213,7 +230,7 @@ export const ProfilePage: React.FC = () => {
         </dl>
 
         <form onSubmit={handleProfileSave} noValidate>
-          <ErrorMessage error={profileError} />
+          <ErrorMessage error={profileError} context="profile" />
           {profileSuccess && (
             <div className="sc-alert sc-alert-success" role="status">
               {profileSuccess}
@@ -227,9 +244,15 @@ export const ProfilePage: React.FC = () => {
                 id="profile-first-name"
                 type="text"
                 value={firstName}
-                onChange={(e) => setFirstName(e.target.value)}
+                onChange={(e) => {
+                  setFirstName(e.target.value);
+                  setProfileFieldErrors((prev) => ({ ...prev, first_name: "" }));
+                }}
                 required
               />
+              {profileFieldErrors.first_name && (
+                <span className="sc-field-error">{profileFieldErrors.first_name}</span>
+              )}
             </div>
 
             <div className="sc-field">
@@ -238,9 +261,15 @@ export const ProfilePage: React.FC = () => {
                 id="profile-last-name"
                 type="text"
                 value={lastName}
-                onChange={(e) => setLastName(e.target.value)}
+                onChange={(e) => {
+                  setLastName(e.target.value);
+                  setProfileFieldErrors((prev) => ({ ...prev, last_name: "" }));
+                }}
                 required
               />
+              {profileFieldErrors.last_name && (
+                <span className="sc-field-error">{profileFieldErrors.last_name}</span>
+              )}
             </div>
           </div>
 
@@ -250,9 +279,19 @@ export const ProfilePage: React.FC = () => {
               id="profile-email"
               type="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setProfileFieldErrors((prev) => ({ ...prev, email: "" }));
+              }}
               required
             />
+            <span className="sc-muted">
+              Updating your email changes your contact address only. Your login username remains{" "}
+              <strong>@{profile.username}</strong>.
+            </span>
+            {profileFieldErrors.email && (
+              <span className="sc-field-error">{profileFieldErrors.email}</span>
+            )}
           </div>
 
           <button type="submit" className="sc-btn sc-btn-primary" disabled={profileSaving}>
@@ -269,7 +308,7 @@ export const ProfilePage: React.FC = () => {
         </p>
 
         <form onSubmit={handlePasswordChange} noValidate>
-          <ErrorMessage error={passwordError} />
+          <ErrorMessage error={passwordError} context="profile" />
           {passwordSuccess && (
             <div className="sc-alert sc-alert-success" role="status">
               {passwordSuccess}
@@ -329,7 +368,7 @@ export const ProfilePage: React.FC = () => {
         </p>
 
         <form onSubmit={openDeleteConfirm} noValidate>
-          <ErrorMessage error={deleteError} />
+          <ErrorMessage error={deleteError} context="profile" />
 
           <div className="sc-field">
             <label htmlFor="delete-account-password">Confirm current password</label>

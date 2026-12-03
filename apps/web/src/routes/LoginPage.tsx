@@ -3,12 +3,14 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../features/auth/AuthContext";
 import { ErrorMessage } from "../components/ErrorMessage";
 
+const USERNAME_REGEX = /^[a-z0-9_.]{3,30}$/;
+
 export const LoginPage: React.FC = () => {
   const { login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
-  const [identifier, setIdentifier] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<unknown>(null);
@@ -21,8 +23,13 @@ export const LoginPage: React.FC = () => {
     setValidationError(null);
     setSubmitError(null);
 
-    if (!identifier.trim()) {
-      setValidationError("Enter your username or email address.");
+    const normalizedUsername = username.trim().toLowerCase();
+    if (!normalizedUsername) {
+      setValidationError("Enter your username.");
+      return;
+    }
+    if (!USERNAME_REGEX.test(normalizedUsername)) {
+      setValidationError("Invalid username or password.");
       return;
     }
     if (!password) {
@@ -32,11 +39,12 @@ export const LoginPage: React.FC = () => {
 
     setSubmitting(true);
     try {
-      await login(identifier, password);
+      await login(normalizedUsername, password);
       setPassword("");
-      const destination = state?.from && state.from !== "/login" && state.from !== "/register"
-        ? state.from
-        : "/devices";
+      const destination =
+        state?.from && state.from !== "/login" && state.from !== "/register"
+          ? state.from
+          : "/devices";
       navigate(destination, { replace: true });
     } catch (err) {
       setSubmitError(err);
@@ -49,7 +57,7 @@ export const LoginPage: React.FC = () => {
     <div className="sc-auth-layout">
       <div className="sc-card sc-auth-card">
         <h1>Sign In</h1>
-        <p className="sc-muted">Sign in to manage your Smart Chanting account and devices.</p>
+        <p className="sc-muted">Sign in with your Smart Chanting username.</p>
 
         {state?.logoutWarning && (
           <div className="sc-alert sc-alert-warning" role="status">
@@ -57,18 +65,19 @@ export const LoginPage: React.FC = () => {
           </div>
         )}
 
-        {validationError && <ErrorMessage error={validationError} />}
-        <ErrorMessage error={submitError} />
+        {validationError && <ErrorMessage error={validationError} context="login" />}
+        <ErrorMessage error={submitError} context="login" />
 
         <form onSubmit={handleSubmit} noValidate>
           <div className="sc-field">
-            <label htmlFor="login-identifier">Username or email</label>
+            <label htmlFor="login-username">Username</label>
             <input
-              id="login-identifier"
+              id="login-username"
               type="text"
               autoComplete="username"
-              value={identifier}
-              onChange={(e) => setIdentifier(e.target.value)}
+              placeholder="Enter your username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
               required
             />
           </div>

@@ -1,10 +1,12 @@
 ﻿import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
+import { extractFieldError } from "../lib/apiErrors";
 import { ErrorMessage } from "../components/ErrorMessage";
 import type { RegisterResponse, UserPublicDTO } from "../types/contracts";
 
 const USERNAME_REGEX = /^[a-z0-9_.]{3,30}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const RegisterPage: React.FC = () => {
   const [firstName, setFirstName] = useState("");
@@ -22,8 +24,8 @@ export const RegisterPage: React.FC = () => {
     const nextErrors: Record<string, string> = {};
     const trimmedFirst = firstName.trim();
     const trimmedLast = lastName.trim();
-    const trimmedUser = username.trim();
-    const trimmedEmail = email.trim();
+    const trimmedUser = username.trim().toLowerCase();
+    const normalizedEmail = email.trim().toLowerCase();
 
     if (trimmedFirst.length < 1 || trimmedFirst.length > 50) {
       nextErrors.first_name = "First name must be between 1 and 50 characters.";
@@ -35,10 +37,9 @@ export const RegisterPage: React.FC = () => {
       nextErrors.username =
         "Username must be 3 to 30 lowercase characters using letters, numbers, underscores, or dots.";
     }
-    if (!trimmedEmail || !trimmedEmail.includes("@")) {
-      nextErrors.email = "A valid email address is required.";
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
+      nextErrors.email = "Please enter a valid email address.";
     }
-    // Password is checked for length only and sent untouched
     if (password.length < 10 || password.length > 200) {
       nextErrors.password = "Password must be between 10 and 200 characters.";
     }
@@ -52,6 +53,11 @@ export const RegisterPage: React.FC = () => {
     setSubmitError(null);
     if (!validate()) return;
 
+    const normalizedUsername = username.trim().toLowerCase();
+    const normalizedEmail = email.trim().toLowerCase();
+    setUsername(normalizedUsername);
+    setEmail(normalizedEmail);
+
     setSubmitting(true);
     try {
       const res = await api<RegisterResponse>("/auth/register", {
@@ -60,14 +66,21 @@ export const RegisterPage: React.FC = () => {
         body: JSON.stringify({
           first_name: firstName.trim(),
           last_name: lastName.trim(),
-          username: username.trim(),
-          email: email.trim().toLowerCase(),
+          username: normalizedUsername,
+          email: normalizedEmail,
           password,
         }),
       });
       setCreatedUser(res.user);
       setPassword("");
     } catch (err) {
+      const mappedField = extractFieldError(err, "register");
+      if (mappedField) {
+        setFieldErrors((prev) => ({
+          ...prev,
+          [mappedField.field]: mappedField.message,
+        }));
+      }
       setSubmitError(err);
     } finally {
       setSubmitting(false);
@@ -79,7 +92,8 @@ export const RegisterPage: React.FC = () => {
       <div className="sc-card sc-auth-card">
         <h1>Create Account</h1>
         <p className="sc-muted">
-          Register a Smart Chanting cloud account. Username is permanent once created.
+          Register a Smart Chanting cloud account. Your username is permanent and is the only
+          identifier used to sign in.
         </p>
 
         {createdUser ? (
@@ -87,7 +101,7 @@ export const RegisterPage: React.FC = () => {
             <h2>Account created</h2>
             <p>
               Account <strong>@{createdUser.username}</strong> ({createdUser.email}) has been
-              registered. Sign in with your credentials to start a session.
+              registered. Sign in with your username and password to continue.
             </p>
             <div className="sc-actions-row">
               <Link to="/login" className="sc-btn sc-btn-primary">
@@ -97,7 +111,7 @@ export const RegisterPage: React.FC = () => {
           </div>
         ) : (
           <form onSubmit={handleSubmit} noValidate>
-            <ErrorMessage error={submitError} />
+            <ErrorMessage error={submitError} context="register" />
 
             <div className="sc-form-grid-2">
               <div className="sc-field">
@@ -107,10 +121,15 @@ export const RegisterPage: React.FC = () => {
                   type="text"
                   autoComplete="given-name"
                   value={firstName}
-                  onChange={(e) => setFirstName(e.target.value)}
+                  onChange={(e) => {
+                    setFirstName(e.target.value);
+                    setFieldErrors((prev) => ({ ...prev, first_name: "" }));
+                  }}
                   required
                 />
-                {fieldErrors.first_name && <span className="sc-field-error">{fieldErrors.first_name}</span>}
+                {fieldErrors.first_name && (
+                  <span className="sc-field-error">{fieldErrors.first_name}</span>
+                )}
               </div>
 
               <div className="sc-field">
@@ -120,10 +139,15 @@ export const RegisterPage: React.FC = () => {
                   type="text"
                   autoComplete="family-name"
                   value={lastName}
-                  onChange={(e) => setLastName(e.target.value)}
+                  onChange={(e) => {
+                    setLastName(e.target.value);
+                    setFieldErrors((prev) => ({ ...prev, last_name: "" }));
+                  }}
                   required
                 />
-                {fieldErrors.last_name && <span className="sc-field-error">{fieldErrors.last_name}</span>}
+                {fieldErrors.last_name && (
+                  <span className="sc-field-error">{fieldErrors.last_name}</span>
+                )}
               </div>
             </div>
 
@@ -135,7 +159,10 @@ export const RegisterPage: React.FC = () => {
                 autoComplete="username"
                 placeholder="asha.rao"
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  setFieldErrors((prev) => ({ ...prev, username: "" }));
+                }}
                 required
               />
               {fieldErrors.username && <span className="sc-field-error">{fieldErrors.username}</span>}
@@ -149,9 +176,16 @@ export const RegisterPage: React.FC = () => {
                 autoComplete="email"
                 placeholder="asha@example.com"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setFieldErrors((prev) => ({ ...prev, email: "" }));
+                }}
                 required
               />
+              <span className="sc-muted">
+                Must be unique. Used as account contact information only—email addresses cannot be
+                used to sign in.
+              </span>
               {fieldErrors.email && <span className="sc-field-error">{fieldErrors.email}</span>}
             </div>
 
@@ -162,7 +196,10 @@ export const RegisterPage: React.FC = () => {
                 type="password"
                 autoComplete="new-password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setFieldErrors((prev) => ({ ...prev, password: "" }));
+                }}
                 required
               />
               {fieldErrors.password && <span className="sc-field-error">{fieldErrors.password}</span>}

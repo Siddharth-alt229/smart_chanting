@@ -1,0 +1,1 @@
+# Stage 1 baseline rules; tighten when release shrinker is enabled.

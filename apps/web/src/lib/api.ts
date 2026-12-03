@@ -51,10 +51,16 @@ export async function refreshSession(): Promise<string | null> {
 interface RequestOptions extends RequestInit {
   skipAuth?: boolean;
   skipRetry?: boolean;
+  suppressUnauthorizedRedirect?: boolean;
 }
 
 export async function api<T>(path: string, init: RequestOptions = {}): Promise<T> {
-  const { skipAuth = false, skipRetry = false, ...fetchInit } = init;
+  const {
+    skipAuth = false,
+    skipRetry = false,
+    suppressUnauthorizedRedirect = false,
+    ...fetchInit
+  } = init;
   const headers = new Headers(fetchInit.headers);
 
   if (fetchInit.body !== undefined && fetchInit.body !== null && !headers.has("Content-Type")) {
@@ -68,11 +74,20 @@ export async function api<T>(path: string, init: RequestOptions = {}): Promise<T
     }
   }
 
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...fetchInit,
-    headers,
-    credentials: "include",
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...fetchInit,
+      headers,
+      credentials: "include",
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      "NETWORK_ERROR",
+      "Unable to connect. Check your internet connection and try again.",
+    );
+  }
 
   const body = response.status === 204 ? undefined : await response.json().catch(() => undefined);
 
@@ -80,7 +95,7 @@ export async function api<T>(path: string, init: RequestOptions = {}): Promise<T
     return body as T;
   }
 
-  const apiErr = toApiError(response.status, body, `Request failed with status ${response.status}`);
+  const apiErr = toApiError(response.status, body);
 
   if (
     !skipAuth &&
@@ -96,11 +111,20 @@ export async function api<T>(path: string, init: RequestOptions = {}): Promise<T
       }
       retryHeaders.set("Authorization", `Bearer ${refreshedToken}`);
 
-      const retryResponse = await fetch(`${API_BASE}${path}`, {
-        ...fetchInit,
-        headers: retryHeaders,
-        credentials: "include",
-      });
+      let retryResponse: Response;
+      try {
+        retryResponse = await fetch(`${API_BASE}${path}`, {
+          ...fetchInit,
+          headers: retryHeaders,
+          credentials: "include",
+        });
+      } catch {
+        throw new ApiError(
+          0,
+          "NETWORK_ERROR",
+          "Unable to connect. Check your internet connection and try again.",
+        );
+      }
 
       const retryBody =
         retryResponse.status === 204 ? undefined : await retryResponse.json().catch(() => undefined);
@@ -109,30 +133,25 @@ export async function api<T>(path: string, init: RequestOptions = {}): Promise<T
         return retryBody as T;
       }
 
-      const retryErr = toApiError(
-        retryResponse.status,
-        retryBody,
-        `Request failed with status ${retryResponse.status}`,
-      );
-      if (retryResponse.status === 401 && retryErr.code !== "TOKEN_EXPIRED") {
+      const retryErr = toApiError(retryResponse.status, retryBody);
+      if (!suppressUnauthorizedRedirect && retryResponse.status === 401 && retryErr.code !== "TOKEN_EXPIRED") {
         authStore.clear();
         onSessionInvalidated?.();
       }
       throw retryErr;
     }
 
-    authStore.clear();
-    onSessionInvalidated?.();
+    if (!suppressUnauthorizedRedirect) {
+      authStore.clear();
+      onSessionInvalidated?.();
+    }
     throw apiErr;
   }
 
-  if (!skipAuth && response.status === 401 && apiErr.code === "UNAUTHENTICATED") {
+  if (!skipAuth && !suppressUnauthorizedRedirect && response.status === 401 && apiErr.code === "UNAUTHENTICATED") {
     authStore.clear();
     onSessionInvalidated?.();
   }
 
-  if (apiErr instanceof ApiError) {
-    throw apiErr;
-  }
   throw apiErr;
 }

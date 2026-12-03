@@ -44,10 +44,10 @@ export async function createDeviceInvite(params: {
 
   // P2 2.4: identifier can be username or email
   const invitee = await UserModel.findOne({
-    $or: [{ username: normalizedId }, { email: normalizedId }],
+    username: normalizedId,
   }).exec();
   if (!invitee) {
-    throw new AppError(404, "NOT_FOUND", "Invitee user not found");
+    throw new AppError(404, "NOT_FOUND", "Invitee username not found");
   }
 
   if (device.users.some((u) => u.user_id.equals(invitee._id))) {
