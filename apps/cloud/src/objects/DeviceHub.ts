@@ -373,6 +373,10 @@ export class DeviceHub extends DurableObject<Env> {
       return json(400, { error: "INVALID_SESSION_ID" });
     }
 
+    if (!deviceDeleted && sessionId === null) {
+      return json(400, { error: "INVALID_SESSION_ID" });
+    }
+
     for (const ws of this.ctx.getWebSockets()) {
       const attachment =
         ws.deserializeAttachment() as ConnectionAttachment | null;
