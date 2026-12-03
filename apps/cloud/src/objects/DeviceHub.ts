@@ -43,6 +43,7 @@ interface TabAckMessage {
 
 interface PendingCommand {
   seq: number;
+  sessionId: string;
   resolve: (response: Response) => void;
 }
 
@@ -333,13 +334,14 @@ export class DeviceHub extends DurableObject<Env> {
         }));
       }, 5_000);
 
-      this.pending.set(commandId, {
-        seq,
-        resolve: (response) => {
-          clearTimeout(timeout);
-          resolve(response);
-        },
-      });
+    this.pending.set(commandId, {
+      seq,
+      sessionId,
+      resolve: (response) => {
+        clearTimeout(timeout);
+        resolve(response);
+      },
+    });
 
       try {
         socket.send(JSON.stringify(command));
@@ -387,6 +389,26 @@ export class DeviceHub extends DurableObject<Env> {
         );
       } catch {
         // Ignore sockets already closing.
+      }
+    }
+
+    for (const [commandId, pending] of this.pending) {
+      if (deviceDeleted || pending.sessionId === sessionId) {
+        this.pending.delete(commandId);
+
+        pending.resolve(
+          deviceDeleted
+            ? json(410, {
+                error: {
+                  code: "DEVICE_DELETED",
+                },
+              })
+            : json(423, {
+                error: {
+                  code: "DEVICE_LOCKED",
+                },
+              }),
+        );
       }
     }
 

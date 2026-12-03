@@ -155,13 +155,13 @@ export function createTabRouter(
         throw err;
       } finally {
         await dbSession.endSession();
-        if (previousTabSession) {
-          await revokeHubSession(
-            hub,
-            String(device._id),
-            String(previousTabSession._id),
-          );
-        }
+      }
+      if (previousTabSession) {
+        await revokeHubSession(
+          hub,
+          String(device._id),
+          String(previousTabSession._id),
+        );
       }
       if (!tabSession) throw new AppError(500, "VALIDATION_FAILED", "Could not create tablet session");
 

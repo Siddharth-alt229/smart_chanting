@@ -1,6 +1,35 @@
 
 // apps/cloud/src/services/deviceHub.ts
 
+async function notifyHub(
+  namespace: DeviceHubNamespace,
+  deviceId: string,
+  path: string,
+): Promise<void> {
+  try {
+    const response = await getStub(namespace, deviceId).fetch(
+      `https://device-hub.internal${path}`,
+      { method: "POST" },
+    );
+
+    if (!response.ok) {
+      console.error(
+        `[DeviceHub] Notification failed: ${response.status}`,
+        { deviceId, path },
+      );
+    }
+  } catch (error) {
+    console.error(
+      "[DeviceHub] Notification request failed",
+      {
+        deviceId,
+        path,
+        error: error instanceof Error ? error.message : "Unknown error",
+      },
+    );
+  }
+}
+
 export type DeviceHubNamespace = DurableObjectNamespace;
 
 function getStub(namespace: DeviceHubNamespace, deviceId: string) {
@@ -55,12 +84,10 @@ export async function revokeHubSession(
   deviceId: string,
   sessionId: string,
 ): Promise<void> {
-  await getStub(namespace, deviceId).fetch(
-    new Request("https://device-hub.internal/revoke", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sessionId }),
-    }),
+  await notifyHub(
+    namespace,
+    deviceId,
+    `/revoke?sessionId=${encodeURIComponent(sessionId)}`,
   );
 }
 
@@ -68,11 +95,9 @@ export async function deleteHubDevice(
   namespace: DeviceHubNamespace,
   deviceId: string,
 ): Promise<void> {
-  await getStub(namespace, deviceId).fetch(
-    new Request("https://device-hub.internal/revoke", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ deviceDeleted: true }),
-    }),
+  await notifyHub(
+    namespace,
+    deviceId,
+    "/revoke?deviceDeleted=true",
   );
 }

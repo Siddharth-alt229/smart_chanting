@@ -12,12 +12,12 @@ import { createTabRouter } from "./routes/tab.ts";
 import { createPlaybackRouter } from "./routes/playback.ts";
 import type { DeviceHubNamespace } from "./services/deviceHub.ts";
 
-export function createApp(config: AppConfig, rateLimitStorage?: DurableRateLimitStorage, deviceHub?: DeviceHubNamespace,) {
-    const app = createApp(
-      this.config,
-      ctx.storage as unknown as DurableRateLimitStorage,
-      this.env.DEVICE_HUB,
-    );
+export function createApp(
+  config: AppConfig,
+  rateLimitStorage: DurableRateLimitStorage,
+  deviceHub: DeviceHubNamespace,
+) {
+  const app = express();
   app.use(express.json({ limit: "1mb" }));
 
   const passportInstance = configurePassport(config.scryptN);
