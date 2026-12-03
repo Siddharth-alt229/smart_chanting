@@ -353,76 +353,72 @@ export class DeviceHub extends DurableObject<Env> {
     });
   }
 
-  private async revoke(request: Request): Promise<Response> {
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
-      return json(400, { error: "VALIDATION_FAILED" });
-    }
+private async revoke(request: Request): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json(400, { error: "VALIDATION_FAILED" });
+  }
 
-    if (!isRecord(body)) {
-      return json(400, { error: "VALIDATION_FAILED" });
-    }
+  if (!isRecord(body)) {
+    return json(400, { error: "VALIDATION_FAILED" });
+  }
 
-    const sessionId =
-      typeof body.sessionId === "string" ? body.sessionId : null;
-    const deviceDeleted = body.deviceDeleted === true;
+  const sessionId =
+    typeof body.sessionId === "string" ? body.sessionId : null;
+  const deviceDeleted = body.deviceDeleted === true;
 
-    if (sessionId !== null && !/^[a-f\d]{24}$/i.test(sessionId)) {
-      return json(400, { error: "INVALID_SESSION_ID" });
-    }
+  if (sessionId !== null && !/^[a-f\d]{24}$/i.test(sessionId)) {
+    return json(400, { error: "INVALID_SESSION_ID" });
+  }
 
-    if (!deviceDeleted && sessionId === null) {
-      return json(400, { error: "INVALID_SESSION_ID" });
-    }
+  if (!deviceDeleted && sessionId === null) {
+    return json(400, { error: "INVALID_SESSION_ID" });
+  }
 
-    for (const ws of this.ctx.getWebSockets()) {
-      const attachment =
+  for (const ws of this.ctx.getWebSockets()) {
+    const attachment =
       ws.deserializeAttachment() as ConnectionAttachment | null;
 
-      for (const ws of this.ctx.getWebSockets()) {
-        const attachment =
-        ws.deserializeAttachment() as ConnectionAttachment | null;
+    if (!attachment) continue;
 
-        if (!attachment) continue;
-
-        if (!deviceDeleted && attachment.sessionId !== sessionId) {
-          continue;
-        }
-
-      try {
-        ws.close(
-          deviceDeleted ? 4410 : 4401,
-          deviceDeleted ? "Device deleted" : "Session revoked",
-        );
-      } catch {
-        // Ignore sockets already closing.
-      }
+    if (!deviceDeleted && attachment.sessionId !== sessionId) {
+      continue;
     }
 
-    for (const [commandId, pending] of this.pending) {
-      if (deviceDeleted || pending.sessionId === sessionId) {
-        this.pending.delete(commandId);
-
-        pending.resolve(
-          deviceDeleted
-            ? json(410, {
-                error: {
-                  code: "DEVICE_DELETED",
-                },
-              })
-            : json(423, {
-                error: {
-                  code: "DEVICE_LOCKED",
-                },
-              }),
-        );
-      }
+    try {
+      ws.close(
+        deviceDeleted ? 4410 : 4401,
+        deviceDeleted ? "Device deleted" : "Session revoked",
+      );
+    } catch {
+      // Ignore sockets already closing.
     }
-
-    return json(200, { revoked: true });
   }
+
+  for (const [commandId, pending] of this.pending) {
+    if (deviceDeleted || pending.sessionId === sessionId) {
+      this.pending.delete(commandId);
+
+      pending.resolve(
+        deviceDeleted
+          ? json(410, {
+              error: {
+                code: "DEVICE_DELETED",
+              },
+            })
+          : json(423, {
+              error: {
+                code: "DEVICE_LOCKED",
+              },
+            }),
+      );
+    }
+  }
+
+  return json(200, { revoked: true });
+}
 
   private async nextSequence(): Promise<number> {
     const current = (await this.ctx.storage.get<number>("sequence")) ?? 0;
