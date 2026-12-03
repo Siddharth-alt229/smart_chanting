@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.smartchanting.tab.BuildConfig
 import com.smartchanting.tab.data.AuthRepository
 import com.smartchanting.tab.ui.LoginFormState
 
@@ -35,7 +37,8 @@ fun LoginScreen(
     onUsernameChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
     onDeviceNameChange: (String) -> Unit,
-    onSubmit: () -> Unit
+    onSubmit: () -> Unit,
+    onOpenDebugSettings: () -> Unit
 ) {
     val isRateLimited = form.rateLimitSecondsRemaining > 0
     val inputsEnabled = !isAuthenticating
@@ -119,7 +122,10 @@ fun LoginScreen(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Button(
                     onClick = onSubmit,
                     enabled = buttonEnabled
@@ -135,6 +141,12 @@ fun LoginScreen(
                         Text("Retry in ${form.rateLimitSecondsRemaining}s")
                     } else {
                         Text("Log in")
+                    }
+                }
+
+                if (BuildConfig.DEBUG) {
+                    OutlinedButton(onClick = onOpenDebugSettings) {
+                        Text("Android settings")
                     }
                 }
             }

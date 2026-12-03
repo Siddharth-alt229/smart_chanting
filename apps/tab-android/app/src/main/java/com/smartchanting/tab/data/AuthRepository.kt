@@ -4,6 +4,9 @@ import com.smartchanting.tab.crypto.DeviceKeyManager
 import com.smartchanting.tab.crypto.EncryptedPayload
 import com.smartchanting.tab.crypto.KeystoreFaultException
 import com.smartchanting.tab.crypto.RefreshTokenCipher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -15,6 +18,11 @@ data class ActiveSession(
     val membershipVersion: Int,
     val isOnline: Boolean
 )
+
+sealed interface SessionState {
+    data object Locked : SessionState
+    data class Active(val session: ActiveSession) : SessionState
+}
 
 sealed class RefreshOutcome {
     data class Refreshed(val accessToken: String) : RefreshOutcome()
@@ -55,6 +63,9 @@ class AuthRepository(
 ) {
     private val refreshMutex = Mutex()
 
+    private val _sessionState = MutableStateFlow<SessionState>(SessionState.Locked)
+    val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
+
     @Volatile
     private var inMemoryAccessToken: String? = null
 
@@ -83,7 +94,7 @@ class AuthRepository(
         cachedDeviceName = record.deviceName
         cachedRole = record.role
         cachedMembershipVersion = record.membershipVersion
-        return ActiveSession(
+        val restored = ActiveSession(
             user = record.user,
             deviceId = record.deviceId,
             deviceName = record.deviceName,
@@ -91,10 +102,18 @@ class AuthRepository(
             membershipVersion = record.membershipVersion,
             isOnline = false
         )
+        _sessionState.value = SessionState.Active(restored)
+        return restored
     }
 
     fun hasStoredRefreshToken(): Boolean {
         return sessionStore.readEncryptedRefreshToken() != null
+    }
+
+    fun setOnlineStatus(isOnline: Boolean): ActiveSession? {
+        val snap = currentSnapshot(isOnline = isOnline) ?: return null
+        _sessionState.value = SessionState.Active(snap)
+        return snap
     }
 
     fun currentSnapshot(isOnline: Boolean): ActiveSession? {
@@ -208,16 +227,16 @@ class AuthRepository(
             cachedRole = resolvedDevice.role
             cachedMembershipVersion = resolvedDevice.membershipVersion
 
-            Result.success(
-                ActiveSession(
-                    user = profile,
-                    deviceId = resolvedDevice.id,
-                    deviceName = resolvedDevice.deviceName,
-                    role = resolvedDevice.role,
-                    membershipVersion = resolvedDevice.membershipVersion,
-                    isOnline = true
-                )
+            val active = ActiveSession(
+                user = profile,
+                deviceId = resolvedDevice.id,
+                deviceName = resolvedDevice.deviceName,
+                role = resolvedDevice.role,
+                membershipVersion = resolvedDevice.membershipVersion,
+                isOnline = true
             )
+            _sessionState.value = SessionState.Active(active)
+            Result.success(active)
         } catch (t: Throwable) {
             if (t is ApiFailure.DeviceDeleted) {
                 clearLocalState()
@@ -255,7 +274,6 @@ class AuthRepository(
 
             try {
                 val resp = apiClient.refreshToken(plainRefreshToken)
-                // Store rotated refresh token first, before using the new access token.
                 sessionStore.updateRotatedRefreshToken(resp.refreshToken)
                 setInMemoryAccessToken(resp.accessToken, resp.expiresIn)
                 RefreshOutcome.Refreshed(resp.accessToken)
@@ -297,6 +315,9 @@ class AuthRepository(
                 role = details.role,
                 membershipVersion = details.membershipVersion
             )
+            currentSnapshot(isOnline = true)?.let { updated ->
+                _sessionState.value = SessionState.Active(updated)
+            }
         }.onFailure { err ->
             if (err is ApiFailure.DeviceDeleted) {
                 clearLocalState()
@@ -380,6 +401,7 @@ class AuthRepository(
         cachedRole = null
         cachedMembershipVersion = 1
         sessionStore.clearSessionAndDeviceCache()
+        _sessionState.value = SessionState.Locked
     }
 
     private suspend fun <T> callAuthenticated(block: suspend (String) -> T): Result<T> {

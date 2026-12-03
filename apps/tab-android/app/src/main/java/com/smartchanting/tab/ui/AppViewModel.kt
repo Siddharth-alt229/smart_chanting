@@ -3,21 +3,17 @@ package com.smartchanting.tab.ui
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.smartchanting.tab.crypto.DeviceKeyManager
+import com.smartchanting.tab.SmartChantingApp
 import com.smartchanting.tab.crypto.KeystoreFaultException
-import com.smartchanting.tab.crypto.TokenCipher
 import com.smartchanting.tab.data.ActiveSession
-import com.smartchanting.tab.data.ApiClient
 import com.smartchanting.tab.data.ApiFailure
 import com.smartchanting.tab.data.AuthRepository
-import com.smartchanting.tab.data.KeystoreDeviceSigner
 import com.smartchanting.tab.data.LogoutOutcome
 import com.smartchanting.tab.data.RefreshOutcome
-import com.smartchanting.tab.data.SessionStore
+import com.smartchanting.tab.data.SessionState
 import com.smartchanting.tab.data.isAllowedTabRole
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -63,6 +59,15 @@ class AppViewModel(
     private var activeDeviceFetchJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            authRepository.sessionState.collect { repoState ->
+                if (repoState is SessionState.Locked && _uiState.value is ScreenState.LoggedIn) {
+                    stopBackoff()
+                    _uiState.value = ScreenState.Locked(LoginFormState())
+                }
+            }
+        }
+
         viewModelScope.launch {
             val keyCheck = authRepository.ensureDeviceKeyReady()
             keyCheck.onFailure { err ->
@@ -119,7 +124,7 @@ class AppViewModel(
                 onSuccess = { session ->
                     stopBackoff()
                     currentBackoffSeconds = INITIAL_BACKOFF_SECONDS
-                    val onlineSession = session.copy(isOnline = true)
+                    val onlineSession = authRepository.setOnlineStatus(true) ?: session.copy(isOnline = true)
                     _uiState.value = ScreenState.LoggedIn(session = onlineSession, statusNotice = null)
                     triggerCoalescedDeviceFetch()
                 },
@@ -305,6 +310,7 @@ class AppViewModel(
         result.fold(
             onSuccess = { details ->
                 if (!isAllowedTabRole(details.role)) {
+                    authRepository.clearLocalState()
                     stopBackoff()
                     _uiState.value = ScreenState.Locked(LoginFormState())
                     return
@@ -312,7 +318,7 @@ class AppViewModel(
                 val wasOffline = !current.session.isOnline
                 stopBackoff()
                 currentBackoffSeconds = INITIAL_BACKOFF_SECONDS
-                val snap = authRepository.currentSnapshot(isOnline = true)
+                val snap = authRepository.setOnlineStatus(true)
                 if (snap != null) {
                     _uiState.value = ScreenState.LoggedIn(
                         session = snap.copy(isOnline = true),
@@ -354,7 +360,7 @@ class AppViewModel(
 
     private fun markOfflineAndScheduleBackoff() {
         val current = _uiState.value as? ScreenState.LoggedIn ?: return
-        val snap = authRepository.currentSnapshot(isOnline = false) ?: return
+        val snap = authRepository.setOnlineStatus(false) ?: return
         _uiState.value = ScreenState.LoggedIn(
             session = snap.copy(isOnline = false),
             statusNotice = current.statusNotice,
@@ -426,33 +432,15 @@ class AppViewModel(
         private const val MAX_BACKOFF_SECONDS = 60
 
         fun factory(context: Context): ViewModelProvider.Factory {
-            val appContext = context.applicationContext
-            val keyManager = DeviceKeyManager()
-            val tokenCipher = TokenCipher()
-            val sessionStore = SessionStore(appContext, tokenCipher)
-            val repository = AuthRepository(
-                apiClient = ApiClient(),
-                deviceSigner = KeystoreDeviceSigner(keyManager),
-                sessionStore = sessionStore,
-                tokenCipher = tokenCipher
-            )
-            val connectivityManager =
-                appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-
-            fun checkNetwork(): Boolean {
-                val cm = connectivityManager ?: return false
-                val active = cm.activeNetwork ?: return false
-                val caps = cm.getNetworkCapabilities(active) ?: return false
-                return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            }
+            val app = context.applicationContext as SmartChantingApp
+            val repository = app.authRepository
 
             return object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     return AppViewModel(
                         authRepository = repository,
-                        hasNetworkProvider = ::checkNetwork
+                        hasNetworkProvider = app::hasActiveNetwork
                     ) as T
                 }
             }
