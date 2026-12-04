@@ -126,6 +126,15 @@ export function createTabSyncRouter(
 
     const device = await DeviceModel.findById(deviceId).select("library_revision").lean().exec();
 
+    const hasMore =
+      operations.length === 500 &&
+      Boolean(
+        await SyncOpModel.exists({
+          device_id: deviceId,
+          seq: { $gt: operations[operations.length - 1].seq },
+        }),
+      );
+
     res.json({
       operations: operations.map((op) => ({
         seq: op.seq,
@@ -137,7 +146,7 @@ export function createTabSyncRouter(
         applied_at: op.applied_at.toISOString(),
       })),
       current_revision: device?.library_revision ?? 0,
-      has_more: operations.length === 500,
+      has_more: hasMore,
     });
   }));
 
@@ -231,6 +240,31 @@ export function createTabSyncRouter(
               throw new AppError(400, "VALIDATION_FAILED", "Invalid media_type");
             }
 
+            const lyrics = payload.lyrics ?? [];
+
+            if (
+              !Array.isArray(lyrics) ||
+              lyrics.length > 3 ||
+              lyrics.some((item: any) =>
+                !item ||
+                typeof item.lang !== "string" ||
+                !/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(item.lang) ||
+                typeof item.filename !== "string" ||
+                typeof item.sha256 !== "string" ||
+                !/^[a-f0-9]{64}$/i.test(item.sha256)
+              )
+            ) {
+              throw new AppError(400, "VALIDATION_FAILED", "Invalid lyrics metadata");
+            }
+
+            if (payload.media_type === "video" && lyrics.length > 0) {
+              throw new AppError(
+                400,
+                "VALIDATION_FAILED",
+                "Video tracks cannot contain lyrics",
+              );
+            }
+
             const formatOk =
               (payload.media_type === "audio" && ["mp3", "wav"].includes(String(payload.format))) ||
               (payload.media_type === "video" && payload.format === "mp4");
@@ -258,7 +292,11 @@ export function createTabSyncRouter(
               size_bytes: payload.size_bytes,
               duration_ms: payload.duration_ms,
               sha256: String(payload.sha256).toLowerCase(),
-              lyrics: Array.isArray(payload.lyrics) ? payload.lyrics : [],
+              lyrics: lyrics.map((item: any) => ({
+                lang: item.lang,
+                filename: item.filename,
+                sha256: item.sha256.toLowerCase(),
+              })),
               state: "available",
               revision: 1,
               created_by: new Types.ObjectId(actorUserId),
