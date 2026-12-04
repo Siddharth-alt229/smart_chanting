@@ -695,6 +695,32 @@ export function createMediaRouter(config: AppConfig): Router {
         );
       }
 
+      if (track.media_type === "video" && lyrics.length > 0) {
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "Video tracks cannot contain lyrics",
+        );
+      }
+
+      for (const lyric of lyrics) {
+        const lyricFile = files.find(
+          (file: { name: string }) => file.name === lyric.filename,
+        );
+
+        if (
+          !lyricFile ||
+          lyricFile.sha256.toLowerCase() !== lyric.sha256.toLowerCase()
+        ) {
+          throw new AppError(
+            400,
+            "VALIDATION_FAILED",
+            "Lyrics file SHA-256 does not match track metadata",
+            { file: lyric.filename },
+          );
+        }
+      }
+
       const session = await mongoose.startSession();
       let trackDoc!: Awaited<ReturnType<typeof TrackModel.create>>[number];
       let transfer!: Awaited<ReturnType<typeof TransferModel.create>>[number];

@@ -497,6 +497,13 @@ export function createTabSyncRouter(
       throw new AppError(400, "VALIDATION_FAILED", "Invalid transfer acknowledgement");
     }
 
+    const transfer = await TransferModel.findOne({
+      _id: transferId,
+      device_id: deviceId,
+      status: { $in: ["ready", "delivered"] },
+    }).exec();
+    if (!transfer) throw new AppError(404, "NOT_FOUND", "Transfer not found");
+
     if (
       files.length !== transfer.files.length ||
       new Set(files.map((entry: any) => entry?.name)).size !== files.length
@@ -507,13 +514,6 @@ export function createTabSyncRouter(
         "Acknowledgement must contain exactly one entry per transfer file",
       );
     }
-
-    const transfer = await TransferModel.findOne({
-      _id: transferId,
-      device_id: deviceId,
-      status: { $in: ["ready", "delivered"] },
-    }).exec();
-    if (!transfer) throw new AppError(404, "NOT_FOUND", "Transfer not found");
 
     for (const expected of transfer.files) {
       const actual = files.find((entry: any) => entry?.name === expected.name);
