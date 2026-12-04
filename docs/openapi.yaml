@@ -1,7 +1,10 @@
 openapi: 3.1.0
 info:
-  title: Smart Chanting System - Step 1 API
-  version: 1.1.0
+  title: Smart Chanting System API
+  version: 1.2.0
+  description: |
+    Includes account/device APIs, playback control, cloud media management,
+    tablet synchronisation, and temporary Cloudinary media relay.
 servers:
   - url: /api/v1
 
@@ -19,54 +22,12 @@ components:
       type: http
       scheme: bearer
       bearerFormat: ServiceToken
-      description: "Service token beginning with sct_live_. Accepted only by playback status and command endpoints."
+      description: Service token authentication for supported playback endpoints.
 
   schemas:
     RoleName:
       type: string
       enum: [regular, admin, root_admin]
-
-    PlaybackStatus:
-      type: object
-      required: [online, locked, volume, volumeSteps, reportedAt]
-      properties:
-        online: { type: boolean }
-        locked: { type: boolean }
-        volume: { type: [integer, "null"], minimum: 0, maximum: 100 }
-        volumeSteps: { type: [integer, "null"], minimum: 1, maximum: 100 }
-        reportedAt: { type: [string, "null"], format: date-time }
-
-    PlaybackCommandRequest:
-      type: object
-      required: [commandId, type, args]
-      properties:
-        commandId:
-          type: string
-          format: uuid
-        type:
-          type: string
-          enum: [setVolume, adjustVolume]
-        args:
-          oneOf:
-            - type: object
-              required: [level]
-              properties:
-                level: { type: integer, minimum: 0, maximum: 100 }
-              additionalProperties: false
-            - type: object
-              required: [delta]
-              properties:
-                delta: { type: integer, minimum: -100, maximum: 100, not: { const: 0 } }
-              additionalProperties: false
-
-    PlaybackCommandSuccess:
-      type: object
-      required: [commandId, seq, ok, volume]
-      properties:
-        commandId: { type: string, format: uuid }
-        seq: { type: integer }
-        ok: { type: boolean }
-        volume: { type: integer, minimum: 0, maximum: 100 }
 
     ErrorEnvelope:
       type: object
@@ -102,11 +63,48 @@ components:
                 - STORAGE_UNAVAILABLE
                 - RELAY_UNAVAILABLE
                 - INTERNAL_ERROR
-            message:
-              type: string
+            message: { type: string }
             details:
               type: object
               additionalProperties: true
+
+    PlaybackStatus:
+      type: object
+      required: [online, locked, volume, volumeSteps, reportedAt]
+      properties:
+        online: { type: boolean }
+        locked: { type: boolean }
+        volume: { type: [integer, "null"], minimum: 0, maximum: 100 }
+        volumeSteps: { type: [integer, "null"], minimum: 1, maximum: 100 }
+        reportedAt: { type: [string, "null"], format: date-time }
+
+    PlaybackCommandRequest:
+      type: object
+      required: [commandId, type, args]
+      properties:
+        commandId: { type: string, format: uuid }
+        type: { type: string, enum: [setVolume, adjustVolume] }
+        args:
+          oneOf:
+            - type: object
+              required: [level]
+              properties:
+                level: { type: integer, minimum: 0, maximum: 100 }
+              additionalProperties: false
+            - type: object
+              required: [delta]
+              properties:
+                delta: { type: integer, minimum: -100, maximum: 100, not: { const: 0 } }
+              additionalProperties: false
+
+    PlaybackCommandSuccess:
+      type: object
+      required: [commandId, seq, ok, volume]
+      properties:
+        commandId: { type: string, format: uuid }
+        seq: { type: integer }
+        ok: { type: boolean }
+        volume: { type: integer, minimum: 0, maximum: 100 }
 
     UserProfile:
       type: object
@@ -126,7 +124,9 @@ components:
       required: [access_token, expires_in, user]
       properties:
         access_token: { type: string }
-        refresh_token: { type: string, description: "Returned for mobile/tab clients; web uses HttpOnly cookie" }
+        refresh_token:
+          type: string
+          description: Returned for mobile/tab clients; web uses an HttpOnly cookie.
         expires_in: { type: integer, example: 900 }
         user:
           type: object
@@ -136,6 +136,404 @@ components:
             last_name: { type: string }
             username: { type: string }
             email: { type: string }
+
+    Sha256:
+      type: string
+      pattern: "^[a-fA-F0-9]{64}$"
+      description: 64-character hexadecimal SHA-256 digest.
+
+    LyricsMetadata:
+      type: object
+      required: [lang, filename, sha256]
+      properties:
+        lang:
+          type: string
+          pattern: "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+        filename: { type: string, maxLength: 120 }
+        sha256: { $ref: "#/components/schemas/Sha256" }
+
+    Track:
+      type: object
+      required:
+        - id
+        - tab_local_id
+        - media_type
+        - title
+        - voice_aliases
+        - format
+        - size_bytes
+        - duration_ms
+        - sha256
+        - lyrics
+        - state
+        - revision
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, description: Cloud MongoDB ObjectId }
+        tab_local_id:
+          type: [string, "null"]
+          format: uuid
+          description: Tablet-local UUIDv4; null for tracks created on the web.
+        media_type: { type: string, enum: [audio, video] }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        voice_aliases:
+          type: array
+          maxItems: 20
+          items: { type: string, maxLength: 100 }
+        format: { type: string, enum: [mp3, wav, mp4] }
+        size_bytes: { type: integer, minimum: 1, maximum: 2147483648 }
+        duration_ms: { type: integer, minimum: 0 }
+        sha256: { $ref: "#/components/schemas/Sha256" }
+        lyrics:
+          type: array
+          maxItems: 3
+          items: { $ref: "#/components/schemas/LyricsMetadata" }
+        state:
+          type: string
+          enum: [pending_transfer, available, missing, pending_delete, failed]
+        revision: { type: integer, minimum: 1 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    TrackList:
+      type: object
+      required: [tracks]
+      properties:
+        tracks:
+          type: array
+          items: { $ref: "#/components/schemas/Track" }
+
+    TrackCreateMetadata:
+      type: object
+      required:
+        - media_type
+        - title
+        - format
+        - size_bytes
+        - duration_ms
+        - sha256
+      properties:
+        tab_local_id: { type: string, format: uuid }
+        media_type: { type: string, enum: [audio, video] }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        voice_aliases:
+          type: array
+          maxItems: 20
+          items: { type: string, maxLength: 100 }
+        format: { type: string, enum: [mp3, wav, mp4] }
+        size_bytes: { type: integer, minimum: 1, maximum: 2147483648 }
+        duration_ms: { type: integer, minimum: 0 }
+        sha256: { $ref: "#/components/schemas/Sha256" }
+        lyrics:
+          type: array
+          maxItems: 3
+          items: { $ref: "#/components/schemas/LyricsMetadata" }
+
+    TrackUpdateRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        voice_aliases:
+          type: array
+          maxItems: 20
+          items: { type: string, minLength: 1, maxLength: 100 }
+
+    TrackUpdateResponse:
+      type: object
+      required: [id, title, voice_aliases, revision, updated_at]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        voice_aliases:
+          type: array
+          items: { type: string }
+        revision: { type: integer }
+        updated_at: { type: string, format: date-time }
+
+    Album:
+      type: object
+      required: [id, name, description, media_type, track_ids, revision, created_at, updated_at]
+      properties:
+        id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: string, maxLength: 1000 }
+        media_type: { type: string, enum: [audio, video] }
+        track_ids:
+          type: array
+          maxItems: 1000
+          items: { type: string }
+          description: Ordered cloud track ObjectIds.
+        revision: { type: integer, minimum: 1 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AlbumList:
+      type: object
+      required: [albums]
+      properties:
+        albums:
+          type: array
+          items: { $ref: "#/components/schemas/Album" }
+
+    AlbumCreateRequest:
+      type: object
+      required: [name, media_type]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: string, maxLength: 1000, default: "" }
+        media_type: { type: string, enum: [audio, video] }
+        track_ids:
+          type: array
+          maxItems: 1000
+          uniqueItems: true
+          items: { type: string }
+
+    AlbumUpdateRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: string, maxLength: 1000 }
+        track_ids:
+          type: array
+          maxItems: 1000
+          uniqueItems: true
+          items: { type: string }
+
+    AlbumMutationResponse:
+      type: object
+      required: [id, deleted]
+      properties:
+        id: { type: string }
+        deleted: { type: boolean }
+
+    TransferFileDescriptor:
+      type: object
+      required: [name, size_bytes, sha256, part_count]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        size_bytes: { type: integer, minimum: 1 }
+        sha256: { $ref: "#/components/schemas/Sha256" }
+        part_count: { type: integer, minimum: 1, maximum: 300 }
+
+    TransferCreateRequest:
+      type: object
+      required: [track, files]
+      properties:
+        track: { $ref: "#/components/schemas/TrackCreateMetadata" }
+        files:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items: { $ref: "#/components/schemas/TransferFileDescriptor" }
+
+    TransferCreateResponse:
+      type: object
+      required: [track_id, transfer_id, expires_at]
+      properties:
+        track_id: { type: string }
+        transfer_id: { type: string }
+        expires_at: { type: string, format: date-time }
+
+    TransferPartRequest:
+      type: object
+      required: [file_name, n, size_bytes, sha256]
+      properties:
+        file_name: { type: string }
+        n: { type: integer, minimum: 0 }
+        size_bytes: { type: integer, minimum: 1, maximum: 9437184 }
+        sha256: { $ref: "#/components/schemas/Sha256" }
+
+    TransferPartsRequest:
+      type: object
+      required: [parts]
+      properties:
+        parts:
+          type: array
+          minItems: 1
+          maxItems: 300
+          items: { $ref: "#/components/schemas/TransferPartRequest" }
+
+    TransferUploadSignature:
+      type: object
+      description: Cloudinary signed upload fields returned by the server; use them as-is.
+      properties:
+        file_name: { type: string }
+        n: { type: integer }
+        api_key: { type: string }
+        timestamp: { type: integer }
+        signature: { type: string }
+        public_id: { type: string }
+        resource_type: { type: string }
+        type: { type: string }
+
+    TransferPartsResponse:
+      type: object
+      required: [uploads]
+      properties:
+        uploads:
+          type: array
+          items: { $ref: "#/components/schemas/TransferUploadSignature" }
+
+    TransferCompleteResponse:
+      type: object
+      required: [transfer_id, status, part_count]
+      properties:
+        transfer_id: { type: string }
+        status: { type: string, enum: [ready] }
+        part_count: { type: integer }
+
+    TransferAbortResponse:
+      type: object
+      required: [transfer_id, status]
+      properties:
+        transfer_id: { type: string }
+        status: { type: string, enum: [aborted] }
+
+    SyncOperation:
+      type: object
+      required: [seq, op_id, origin, type, target_id, payload, applied_at]
+      properties:
+        seq: { type: integer, minimum: 1 }
+        op_id: { type: string, format: uuid }
+        origin: { type: string, enum: [web, tab] }
+        type: { type: string }
+        target_id: { type: string }
+        payload: { type: object, additionalProperties: true }
+        applied_at: { type: string, format: date-time }
+
+    TabSyncPullResponse:
+      type: object
+      required: [operations, current_revision, has_more]
+      properties:
+        operations:
+          type: array
+          items: { $ref: "#/components/schemas/SyncOperation" }
+        current_revision: { type: integer, minimum: 0 }
+        has_more: { type: boolean }
+
+    TabSyncOperationInput:
+      type: object
+      required: [op_id, type, payload]
+      properties:
+        op_id: { type: string, format: uuid }
+        type: { type: string, enum: [track.register, track.rename, track.delete] }
+        payload:
+          type: object
+          additionalProperties: true
+          description: Operation-specific payload; see endpoint description.
+
+    TabSyncPushRequest:
+      type: object
+      required: [operations]
+      properties:
+        operations:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/TabSyncOperationInput" }
+
+    TabSyncOperationResult:
+      type: object
+      properties:
+        op_id: { type: string, format: uuid }
+        seq: { type: integer }
+        track_id: { type: string }
+        tab_local_id: { type: string, format: uuid }
+        title: { type: string }
+        revision: { type: integer }
+        duplicate: { type: boolean }
+        ignored: { type: string, enum: [deleted, not_found] }
+        deleted: { type: boolean }
+
+    TabSyncPushResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items: { $ref: "#/components/schemas/TabSyncOperationResult" }
+
+    ManifestItem:
+      type: object
+      required: [track_id, sha256]
+      properties:
+        track_id: { type: string }
+        sha256: { $ref: "#/components/schemas/Sha256" }
+
+    ManifestRequest:
+      type: object
+      required: [card_present]
+      properties:
+        card_present: { type: boolean }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ManifestItem" }
+
+    ManifestResponse:
+      type: object
+      required: [skipped]
+      properties:
+        skipped: { type: boolean }
+        reason: { type: string, enum: [STORAGE_UNAVAILABLE] }
+        missing:
+          type: array
+          items: { type: string }
+        restored:
+          type: array
+          items: { type: string }
+
+    TransferDownloadPart:
+      type: object
+      required: [file_name, n, size_bytes, sha256, url, expires_in]
+      properties:
+        file_name: { type: string }
+        n: { type: integer, minimum: 0 }
+        size_bytes: { type: integer, minimum: 1 }
+        sha256: { $ref: "#/components/schemas/Sha256" }
+        url: { type: string, format: uri }
+        expires_in: { type: integer, example: 300 }
+
+    TransferDownloadUrlsResponse:
+      type: object
+      required: [transfer_id, urls, next_cursor]
+      properties:
+        transfer_id: { type: string }
+        urls:
+          type: array
+          maxItems: 20
+          items: { $ref: "#/components/schemas/TransferDownloadPart" }
+        next_cursor: { type: [integer, "null"] }
+
+    TransferAckFile:
+      type: object
+      required: [name, sha256]
+      properties:
+        name: { type: string }
+        sha256: { $ref: "#/components/schemas/Sha256" }
+
+    TransferAckRequest:
+      type: object
+      required: [files]
+      properties:
+        files:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items: { $ref: "#/components/schemas/TransferAckFile" }
+
+    TransferAckResponse:
+      type: object
+      required: [transfer_id, status, track_id]
+      properties:
+        transfer_id: { type: string }
+        status: { type: string, enum: [delivered] }
+        track_id: { type: string }
 
 paths:
   /health:
@@ -169,14 +567,7 @@ paths:
                 email: { type: string, format: email }
                 password: { type: string, minLength: 10, maxLength: 200 }
       responses:
-        "201":
-          description: User created
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  user: { $ref: "#/components/schemas/UserProfile" }
+        "201": { description: User created }
         "400": { description: Validation error, content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } } }
         "409": { description: Username or email taken, content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } } }
 
@@ -205,7 +596,7 @@ paths:
 
   /auth/refresh:
     post:
-      summary: Rotate refresh token in place and issue new access JWT
+      summary: Rotate refresh token and issue a new access JWT
       security:
         - RefreshCookie: []
         - {}
@@ -218,14 +609,13 @@ paths:
               properties:
                 refresh_token: { type: string }
       responses:
-        "200":
-          description: Rotated token pair
-        "401": { description: Invalid or reused/expired refresh token, content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } } }
-        "410": { description: Tab device deleted, content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } } }
+        "200": { description: Rotated token pair }
+        "401": { description: Invalid, reused, or expired refresh token }
+        "410": { description: Tablet device deleted }
 
   /auth/logout:
     post:
-      summary: Revoke current session proven by refresh token or Bearer token
+      summary: Revoke current session
       security:
         - BearerAuth: []
         - RefreshCookie: []
@@ -239,8 +629,7 @@ paths:
               properties:
                 refresh_token: { type: string }
       responses:
-        "200":
-          description: Logged out
+        "200": { description: Logged out }
 
   /me:
     get:
@@ -253,7 +642,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UserProfile" }
     patch:
-      summary: Update first_name, last_name, email (username rejected)
+      summary: Update first_name, last_name, or email
       security: [{ BearerAuth: [] }]
       requestBody:
         required: true
@@ -267,10 +656,10 @@ paths:
                 email: { type: string, format: email }
       responses:
         "200": { description: Updated profile }
-        "400": { description: Immutable username or validation error }
+        "400": { description: Validation error }
         "409": { description: Email taken }
     delete:
-      summary: Delete account (password required; blocked if sole root_admin)
+      summary: Delete account (password required)
       security: [{ BearerAuth: [] }]
       requestBody:
         required: true
@@ -285,7 +674,6 @@ paths:
         "200": { description: Account deleted }
         "401": { description: Invalid password }
         "409": { description: Sole root_admin blocks deletion }
-        "429": { description: Rate limited }
 
   /me/password:
     put:
@@ -318,10 +706,7 @@ paths:
       summary: Revoke a session
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Session revoked }
         "404": { description: Session not found }
@@ -342,13 +727,10 @@ paths:
 
   /me/invites/{id}/accept:
     post:
-      summary: Accept device invite in atomic transaction
+      summary: Accept device invite
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Invite accepted }
         "403": { description: Inviter lost authority }
@@ -359,17 +741,14 @@ paths:
       summary: Decline device invite
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Invite declined }
         "409": { description: Invite not pending }
 
   /tab/challenge:
     post:
-      summary: Request 2-minute nonce for EC P-256 SPKI DER public key
+      summary: Request a two-minute nonce for an EC P-256 SPKI DER public key
       requestBody:
         required: true
         content:
@@ -378,13 +757,13 @@ paths:
               type: object
               required: [public_key]
               properties:
-                public_key: { type: string, description: "Base64 SPKI DER EC P-256 public key" }
+                public_key: { type: string, description: Base64 SPKI DER EC P-256 public key }
       responses:
         "200": { description: Challenge nonce issued }
 
   /tab/login:
     post:
-      summary: Authenticate tablet with ECDSA signature + credentials
+      summary: Authenticate tablet with ECDSA signature and credentials
       requestBody:
         required: true
         content:
@@ -397,27 +776,27 @@ paths:
                 password: { type: string }
                 public_key: { type: string }
                 nonce: { type: string }
-                signature: { type: string, description: "Base64 DER ECDSA SHA-256 signature" }
+                signature: { type: string, description: Base64 DER ECDSA SHA-256 signature }
                 device_name: { type: string }
       responses:
-        "200": { description: Tab session created }
+        "200": { description: Tablet session created }
         "401": { description: Invalid credentials or bad signature }
         "403": { description: TAB_LOGIN_FORBIDDEN }
         "429": { description: Rate limited }
 
   /tab/logout:
     post:
-      summary: End current tablet session (requires tab Bearer token)
+      summary: End current tablet session
       security: [{ BearerAuth: [] }]
       responses:
-        "200": { description: Tab logged out }
+        "200": { description: Tablet logged out }
         "401": { description: Unauthenticated }
-        "403": { description: Non-tab client }
+        "403": { description: Non-tablet client }
         "410": { description: Device deleted }
 
   /tab/rekey:
     post:
-      summary: Re-key device with new EC P-256 public key (root_admin + password + challenge signature)
+      summary: Re-key device with a new EC P-256 public key
       security: [{ BearerAuth: [] }]
       requestBody:
         required: true
@@ -439,15 +818,124 @@ paths:
         "409": { description: Key already in use }
         "410": { description: Device deleted }
 
+  /tab/sync:
+    get:
+      summary: Pull ordered cloud/tablet sync operations
+      description: Returns up to 500 operations with sequence greater than since. Persist the last applied sequence and request again while has_more is true.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: Sync page
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TabSyncPullResponse" }
+        "400": { description: Invalid since value }
+        "403": { description: Tablet session required }
+    post:
+      summary: Push tablet-originated metadata operations
+      description: |
+        Operations are processed in the submitted order. Keep op_id stable across retries.
+        Supported types are track.register, track.rename, and track.delete.
+        track.rename payload accepts track_id or tab_local_id plus title.
+        track.delete payload accepts track_id or tab_local_id.
+        track.register payload contains tab_local_id, media_type, title, voice_aliases,
+        format, size_bytes, duration_ms, sha256, and lyrics.
+        Delete wins over edit; a rename for an already deleted track is recorded but ignored.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TabSyncPushRequest" }
+      responses:
+        "200":
+          description: Per-operation results
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TabSyncPushResponse" }
+        "400": { description: Invalid operation or unsupported operation }
+        "403": { description: Tablet session required }
+        "409": { description: op_id reused for a different operation }
+
+  /tab/manifest:
+    post:
+      summary: Reconcile tablet media manifest with cloud track registry
+      description: If card_present is false, the server skips reconciliation and does not mark tracks missing.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ManifestRequest" }
+      responses:
+        "200":
+          description: Manifest reconciliation result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ManifestResponse" }
+        "400": { description: Invalid manifest }
+        "403": { description: Tablet session required }
+
+  /tab/transfers/{tid}/urls:
+    get:
+      summary: Get paginated short-lived download URLs for a ready transfer
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: tid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: Download URL page (up to 20 parts; URLs expire after 300 seconds)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TransferDownloadUrlsResponse" }
+        "400": { description: Invalid transfer ID or cursor }
+        "403": { description: Tablet session required }
+        "404": { description: Ready transfer not found }
+
+  /tab/transfers/{tid}/ack:
+    post:
+      summary: Acknowledge verified transfer files
+      description: Must contain exactly one file entry for every transfer file, with matching SHA-256 values. Successful acknowledgement marks the track available and transfer delivered.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: tid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TransferAckRequest" }
+      responses:
+        "200":
+          description: Transfer delivered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TransferAckResponse" }
+        "400": { description: Invalid acknowledgement }
+        "403": { description: Tablet session required }
+        "404": { description: Transfer or track not found }
+        "422": { description: File list or checksum mismatch }
+
   /devices/{id}:
     get:
       summary: Device metadata and caller role
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Device details }
         "410": { description: Device deleted }
@@ -455,10 +943,7 @@ paths:
       summary: Rename device (root_admin)
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -471,13 +956,10 @@ paths:
       responses:
         "200": { description: Device renamed }
     delete:
-      summary: Soft-delete device and revoke tokens/sessions/invites (root_admin + password)
+      summary: Soft-delete device and revoke associated credentials (root_admin and password)
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -490,15 +972,223 @@ paths:
       responses:
         "200": { description: Device soft-deleted }
 
+  /devices/{id}/tracks:
+    get:
+      summary: List non-deleted tracks for a device
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Track registry
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TrackList" }
+        "403": { description: Not a device member }
+  /devices/{id}/tracks/{trackId}:
+    patch:
+      summary: Update track title and/or voice aliases (admin+)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: trackId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TrackUpdateRequest" }
+      responses:
+        "200":
+          description: Updated track metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TrackUpdateResponse" }
+        "400": { description: Validation error }
+        "403": { description: Requires admin or root_admin }
+        "404": { description: Track not found }
+    delete:
+      summary: Soft-delete track and remove it from all device albums (admin+)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: trackId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Track deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, deleted]
+                properties:
+                  id: { type: string }
+                  deleted: { type: boolean }
+        "403": { description: Requires admin or root_admin }
+        "404": { description: Track not found }
+
+  /devices/{id}/albums:
+    get:
+      summary: List non-deleted albums for a device
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Album registry
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlbumList" }
+        "403": { description: Not a device member }
+    post:
+      summary: Create album (admin+)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlbumCreateRequest" }
+      responses:
+        "201":
+          description: Album created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Album" }
+        "400": { description: Invalid album or track membership/type mismatch }
+        "403": { description: Requires admin or root_admin }
+
+  /devices/{id}/albums/{albumId}:
+    patch:
+      summary: Update album name, description, and/or ordered track IDs (admin+)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: albumId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlbumUpdateRequest" }
+      responses:
+        "200":
+          description: Updated album
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Album" }
+        "400": { description: Invalid album update }
+        "403": { description: Requires admin or root_admin }
+        "404": { description: Album not found }
+    delete:
+      summary: Soft-delete album (admin+)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: albumId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Album deleted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlbumMutationResponse" }
+        "403": { description: Requires admin or root_admin }
+        "404": { description: Album not found }
+
+  /devices/{id}/transfers:
+    post:
+      summary: Register track metadata and create temporary media upload transfer (admin+)
+      description: |
+        Upload files directly to Cloudinary using the signed fields returned by the parts endpoint.
+        Do not proxy media bytes through the API. Maximum main media file is 2 GiB;
+        total active staging capacity is 5 GiB. Transfer expiry is seven days.
+        Audio formats are MP3/WAV; video format is MP4. Video tracks cannot have lyrics.
+        File list must contain the main media file and exactly the declared lyric files.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TransferCreateRequest" }
+      responses:
+        "201":
+          description: Track and transfer registered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TransferCreateResponse" }
+        "400": { description: Invalid metadata, file descriptors, or checksums }
+        "403": { description: Requires admin or root_admin }
+        "413": { description: Staging capacity or file limit exceeded }
+        "503": { description: Cloudinary relay unavailable }
+
+  /devices/{id}/transfers/{tid}/parts:
+    post:
+      summary: Register transfer parts and obtain signed Cloudinary upload parameters (admin+)
+      description: Each part is at most 9 MiB. Part indices start at zero and each file's declared part_count must be fully supplied before completion.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: tid, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TransferPartsRequest" }
+      responses:
+        "200":
+          description: Signed upload parameters
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TransferPartsResponse" }
+        "400": { description: Invalid part descriptors or unknown part }
+        "403": { description: Requires admin or root_admin }
+        "404": { description: Active transfer not found }
+        "409": { description: Part already registered with different metadata }
+        "503": { description: Cloudinary relay unavailable }
+
+  /devices/{id}/transfers/{tid}/complete:
+    post:
+      summary: Verify all uploaded parts and mark transfer ready (admin+)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: tid, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Transfer ready for tablet download
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TransferCompleteResponse" }
+        "400": { description: Incomplete or incorrectly sized parts }
+        "403": { description: Requires admin or root_admin }
+        "404": { description: Active transfer not found }
+        "409": { description: Transfer state changed during completion }
+        "503": { description: Cloudinary relay unavailable }
+
+  /devices/{id}/transfers/{tid}:
+    delete:
+      summary: Abort an uploading or ready transfer and delete staged assets (admin+)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: tid, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Transfer aborted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TransferAbortResponse" }
+        "403": { description: Requires admin or root_admin }
+        "404": { description: Transfer not found }
+        "503": { description: Cloudinary cleanup unavailable }
+
   /devices/{id}/members:
     get:
       summary: List device members and roles
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Members list }
 
@@ -507,14 +1197,8 @@ paths:
       summary: Change member role per permission matrix
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-        - name: userId
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: userId, in: path, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -532,14 +1216,8 @@ paths:
       summary: Remove member or leave device
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-        - name: userId
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: userId, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Member removed }
         "409": { description: SOLE_ROOT_ADMIN }
@@ -549,20 +1227,14 @@ paths:
       summary: List invites for device (admin+)
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Device invites }
     post:
-      summary: Invite user by username or email with role (admin+; root_admin required for root_admin invite)
+      summary: Invite user by username or email with role
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -571,161 +1243,83 @@ paths:
               type: object
               required: [identifier, role]
               properties:
-                identifier: { type: string, description: "Username or email" }
+                identifier: { type: string }
                 role: { $ref: "#/components/schemas/RoleName" }
       responses:
         "201": { description: Invite created }
 
   /devices/{id}/invites/{inviteId}:
     delete:
-      summary: Cancel pending invite (current root_admin, or inviter still admin+)
+      summary: Cancel pending invite
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-        - name: inviteId
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: inviteId, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Invite cancelled }
 
   /devices/{id}/status:
     get:
       summary: Read live tablet playback status
-      description: Accepts either a user access JWT for a device member or a service token with status:read scope. Service tokens are accepted only on this endpoint and POST /devices/{id}/commands.
+      description: Accepts a member access JWT or a service token with status:read scope.
       security:
         - BearerAuth: []
         - ServiceTokenAuth: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string, pattern: "^[a-fA-F0-9]{24}$" }
+        - { name: id, in: path, required: true, schema: { type: string, pattern: "^[a-fA-F0-9]{24}$" } }
       responses:
         "200":
           description: Current tablet connectivity and volume state
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PlaybackStatus" }
-        "400":
-          description: Invalid device ID
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "401":
-          description: Invalid, expired, or revoked credential
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "403":
-          description: User is not a device member, or service token lacks status:read / belongs to another device
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "410":
-          description: Device has been deleted
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "404":
-          description: Device not found
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "401": { description: Invalid, expired, or revoked credential }
+        "403": { description: Not a device member or insufficient service-token scope }
+        "404": { description: Device not found }
+        "410": { description: Device deleted }
 
   /devices/{id}/commands:
     post:
       summary: Send a playback volume command to the tablet
-      description: Accepts either a user access JWT for a device member or a service token with playback:control scope. Commands are not queued while the tablet is offline.
+      description: Accepts a member access JWT or a service token with playback:control scope. Commands are not queued while the tablet is offline.
       security:
         - BearerAuth: []
         - ServiceTokenAuth: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string, pattern: "^[a-fA-F0-9]{24}$" }
+        - { name: id, in: path, required: true, schema: { type: string, pattern: "^[a-fA-F0-9]{24}$" } }
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              $ref: "#/components/schemas/PlaybackCommandRequest"
+            schema: { $ref: "#/components/schemas/PlaybackCommandRequest" }
       responses:
         "200":
-          description: Tablet acknowledged the command
+          description: Tablet acknowledged command
           content:
             application/json:
-              schema:
-                $ref: "#/components/schemas/PlaybackCommandSuccess"
-        "400":
-          description: Invalid command payload
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "401":
-          description: Invalid, expired, or revoked credential
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "403":
-          description: User is not a device member, or service token lacks playback:control / belongs to another device
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "409":
-          description: Tablet offline or duplicate pending command ID (DUPLICATE_COMMAND_ID)
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "410":
-          description: Device has been deleted
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "422":
-          description: Command is not applicable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "423":
-          description: Tablet is logged out
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "504":
-          description: Tablet did not acknowledge the command within five seconds
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "404":
-          description: Device not found
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+              schema: { $ref: "#/components/schemas/PlaybackCommandSuccess" }
+        "400": { description: Invalid command payload }
+        "401": { description: Invalid credential }
+        "403": { description: Not a member or insufficient scope }
+        "409": { description: Tablet offline or duplicate command ID }
+        "410": { description: Device deleted }
+        "422": { description: Command not applicable }
+        "423": { description: Tablet logged out }
+        "504": { description: Tablet acknowledgement timeout }
 
   /devices/{id}/tokens:
     get:
       summary: List service tokens for device (root_admin)
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Service tokens }
     post:
-      summary: Create service token sct_... (root_admin; expires_at defaults to null; max 20 non-expired live)
+      summary: Create service token (root_admin)
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -740,9 +1334,7 @@ paths:
                   items:
                     type: string
                     enum: [status:read, playback:control, library:read]
-                expires_at:
-                  type: ["string", "null"]
-                  format: date-time
+                expires_at: { type: [string, "null"], format: date-time }
       responses:
         "201": { description: Token created }
 
@@ -751,13 +1343,7 @@ paths:
       summary: Revoke service token (root_admin)
       security: [{ BearerAuth: [] }]
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-        - name: tokenId
-          in: path
-          required: true
-          schema: { type: string }
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: tokenId, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Token revoked }
