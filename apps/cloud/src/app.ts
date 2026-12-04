@@ -38,7 +38,7 @@ export function createApp(
   app.use(
     "/api/v1/devices",
     authenticate,
-    createPlaybackRouter(config, deviceHub),
+    createPlaybackRouter(config, deviceHub, authenticate),
   );
 
   app.use(

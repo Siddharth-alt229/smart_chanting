@@ -1,9 +1,10 @@
 
-// apps/cloud/src/routes/playback.ts
 import { Router } from "express";
 import { Types } from "mongoose";
 import type { AppConfig } from "../config/env.ts";
+import type { RequestHandler } from "express";
 import { asyncHandler, AppError } from "../middleware/errors.ts";
+import { createPlaybackAuth } from "../middleware/playbackAuth.ts";
 import { loadLiveDeviceAndMembership } from "../middleware/requireRole.ts";
 import { SessionModel } from "../models/Session.ts";
 import {
@@ -19,20 +20,24 @@ function isUuid(value: unknown): value is string {
 }
 
 export function createPlaybackRouter(
-  _config: AppConfig,
+  config: AppConfig,
   hub: DeviceHubNamespace,
+  authenticate: RequestHandler,
 ): Router {
   const router = Router();
 
   router.get(
     "/:id/status",
+    createPlaybackAuth(config, "status:read", authenticate),
     asyncHandler(async (req, res) => {
       const deviceId = String(req.params.id);
 
-      await loadLiveDeviceAndMembership(
-        deviceId,
-        String(req.auth!.user._id),
-      );
+      if (!req.serviceAuth) {
+        await loadLiveDeviceAndMembership(
+          deviceId,
+          String(req.auth!.user._id),
+        );
+      }
 
       const now = new Date();
       const tabSession = await SessionModel.findOne({
@@ -44,7 +49,6 @@ export function createPlaybackRouter(
 
       if (!tabSession) {
         await lockHubDevice(hub, deviceId);
-
         res.json({
           online: false,
           locked: true,
@@ -73,13 +77,16 @@ export function createPlaybackRouter(
 
   router.post(
     "/:id/commands",
+    createPlaybackAuth(config, "playback:control", authenticate),
     asyncHandler(async (req, res) => {
       const deviceId = String(req.params.id);
 
-      await loadLiveDeviceAndMembership(
-        deviceId,
-        String(req.auth!.user._id),
-      );
+      if (!req.serviceAuth) {
+        await loadLiveDeviceAndMembership(
+          deviceId,
+          String(req.auth!.user._id),
+        );
+      }
 
       const { commandId, type, args } = req.body ?? {};
 

@@ -1,6 +1,7 @@
 // packages/contracts/src/errors.ts
 export const ERROR_CODES = [
   "VALIDATION_FAILED",
+  "DUPLICATE_COMMAND_ID",
   "UNAUTHENTICATED",
   "TOKEN_EXPIRED",
   "FORBIDDEN",

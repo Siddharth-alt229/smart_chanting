@@ -15,11 +15,58 @@ components:
       type: apiKey
       in: cookie
       name: sc_refresh_token
+    ServiceTokenAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: ServiceToken
+      description: "Service token beginning with sct_live_. Accepted only by playback status and command endpoints."
 
   schemas:
     RoleName:
       type: string
       enum: [regular, admin, root_admin]
+
+    PlaybackStatus:
+      type: object
+      required: [online, locked, volume, volumeSteps, reportedAt]
+      properties:
+        online: { type: boolean }
+        locked: { type: boolean }
+        volume: { type: [integer, "null"], minimum: 0, maximum: 100 }
+        volumeSteps: { type: [integer, "null"], minimum: 1, maximum: 100 }
+        reportedAt: { type: [string, "null"], format: date-time }
+
+    PlaybackCommandRequest:
+      type: object
+      required: [commandId, type, args]
+      properties:
+        commandId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [setVolume, adjustVolume]
+        args:
+          oneOf:
+            - type: object
+              required: [level]
+              properties:
+                level: { type: integer, minimum: 0, maximum: 100 }
+              additionalProperties: false
+            - type: object
+              required: [delta]
+              properties:
+                delta: { type: integer, minimum: -100, maximum: 100, not: { const: 0 } }
+              additionalProperties: false
+
+    PlaybackCommandSuccess:
+      type: object
+      required: [commandId, seq, ok, volume]
+      properties:
+        commandId: { type: string, format: uuid }
+        seq: { type: integer }
+        ok: { type: boolean }
+        volume: { type: integer, minimum: 0, maximum: 100 }
 
     ErrorEnvelope:
       type: object
@@ -543,6 +590,111 @@ paths:
           schema: { type: string }
       responses:
         "200": { description: Invite cancelled }
+
+  /devices/{id}/status:
+    get:
+      summary: Read live tablet playback status
+      description: Accepts either a user access JWT for a device member or a service token with status:read scope. Service tokens are accepted only on this endpoint and POST /devices/{id}/commands.
+      security:
+        - BearerAuth: []
+        - ServiceTokenAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[a-fA-F0-9]{24}$" }
+      responses:
+        "200":
+          description: Current tablet connectivity and volume state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlaybackStatus" }
+        "400":
+          description: Invalid device ID
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "401":
+          description: Invalid, expired, or revoked credential
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: User is not a device member, or service token lacks status:read / belongs to another device
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "410":
+          description: Device has been deleted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  /devices/{id}/commands:
+    post:
+      summary: Send a playback volume command to the tablet
+      description: Accepts either a user access JWT for a device member or a service token with playback:control scope. Commands are not queued while the tablet is offline.
+      security:
+        - BearerAuth: []
+        - ServiceTokenAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[a-fA-F0-9]{24}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaybackCommandRequest"
+      responses:
+        "200":
+          description: Tablet acknowledged the command
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlaybackCommandSuccess"
+        "400":
+          description: Invalid command payload
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "401":
+          description: Invalid, expired, or revoked credential
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: User is not a device member, or service token lacks playback:control / belongs to another device
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: Tablet offline or command ID already pending
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "410":
+          description: Device has been deleted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "422":
+          description: Command is not applicable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "423":
+          description: Tablet is logged out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "504":
+          description: Tablet did not acknowledge the command within five seconds
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 
   /devices/{id}/tokens:
     get:

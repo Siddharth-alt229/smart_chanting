@@ -306,9 +306,9 @@ export class DeviceHub extends DurableObject<Env> {
     ) {
       return json(409, {
         error: {
-          code: "VALIDATION_FAILED",
+          code: "DUPLICATE_COMMAND_ID",
           message: "A command with this ID is already pending",
-          details: { reason: "DUPLICATE_COMMAND_ID" },
+          details: {},
         },
       });
     }
