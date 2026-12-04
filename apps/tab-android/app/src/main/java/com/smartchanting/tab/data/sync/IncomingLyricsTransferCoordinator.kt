@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.time.Instant
+import kotlinx.coroutines.CancellationException
 
 @Serializable
 private data class IncomingStagedLyricsFile(
@@ -88,8 +89,12 @@ class IncomingLyricsTransferCoordinator(
 
         // The transfer is now durably recorded. A processing failure
         // must not make the sync operation itself fail.
-        runCatching {
+        try {
             processTransfer(transferId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The transfer is already persisted. Recovery will retry it later.
         }
     }
 
@@ -126,20 +131,22 @@ class IncomingLyricsTransferCoordinator(
             json.decodeFromString<List<String>>(it.toString())
         }
 
-        val revision = (payload["revision"] as? JsonPrimitive)
+        val payloadRevision = (payload["revision"] as? JsonPrimitive)
             ?.contentOrNull
             ?.toLongOrNull()
-            ?: dao.getIncomingLyricsMetadata(cloudTrackId)?.revision
-            ?: 0L
 
-        if (title != null || aliasesJson != null || revision != null) {
+        val metadataRevision = payloadRevision
+            ?: dao.getIncomingLyricsMetadata(cloudTrackId)?.revision
+            ?: track.revision
+
+        if (title != null || aliasesJson != null || payloadRevision != null) {
             dao.updateTrack(
                 track.copy(
                     title = title ?: track.title,
                     voiceAliasesJson = aliasesJson?.let {
                         json.encodeToString(it)
                     } ?: track.voiceAliasesJson,
-                    revision = revision ?: track.revision
+                    revision = payloadRevision ?: track.revision
                 )
             )
         }
@@ -168,7 +175,7 @@ class IncomingLyricsTransferCoordinator(
             IncomingLyricsMetadataEntity(
                 cloudTrackId = cloudTrackId,
                 lyricsJson = json.encodeToString(normalized),
-                revision = revision,
+                revision = metadataRevision,
                 updatedAt = now
             )
         )
@@ -177,24 +184,37 @@ class IncomingLyricsTransferCoordinator(
         // only if all required files are already present and verified locally.
 // Metadata is now durably persisted. Failures while applying it
 // or processing a related transfer must not lose this operation.
-        runCatching {
+        try {
             applyMetadataWithoutTransfer(cloudTrackId)
 
             val pending = dao.getPendingIncomingLyricsTransfers()
                 .filter { it.cloudTrackId == cloudTrackId }
 
             for (transfer in pending) {
-                runCatching {
+                try {
                     processTransfer(transfer.transferId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Leave this transfer persisted for a later retry.
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Metadata is already persisted. A later sync/recovery pass retries it.
         }
     }
 
     suspend fun recoverPendingTransfers() {
         for (transfer in dao.getPendingIncomingLyricsTransfers()) {
-            runCatching {
+            try {
                 processTransfer(transfer.transferId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // One failed transfer must not prevent other transfers
+                // from being retried.
             }
         }
     }
@@ -229,14 +249,16 @@ class IncomingLyricsTransferCoordinator(
         ) {
             try {
                 transfer = downloadAndStage(transfer, storage)
-            } catch (t: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
                 saveState(
                     transfer,
                     STATE_FAILED,
                     transfer.stagedFilesJson,
-                    t.message
+                    e.message
                 )
-                throw t
+                throw e
             }
         }
 
@@ -552,11 +574,20 @@ class IncomingLyricsTransferCoordinator(
         // Do not apply metadata that requires a file we do not have yet.
         for (item in desired) {
             val old = existing[item.lang] ?: return
-            val file = runCatching {
+            val file = try {
                 val storage = storageManager.checkStorageAvailability()
+
                 if (storage !is StorageAvailability.Available) return
-                resolveLibraryFile(storage.libraryRootDir, old.localFilePath)
-            }.getOrNull() ?: return
+
+                resolveLibraryFile(
+                    storage.libraryRootDir,
+                    old.localFilePath
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return
+            }
 
             if (!file.isFile) return
             if (!hashingService.computeSha256(file)

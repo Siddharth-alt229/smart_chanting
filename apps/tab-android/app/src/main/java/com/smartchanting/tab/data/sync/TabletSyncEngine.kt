@@ -21,6 +21,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.CancellationException
 
 data class SyncRunResult(
     val pushedOperations: Int,
@@ -50,10 +51,18 @@ class TabletSyncEngine(
             val response = pullWithAuthRetry(cursor)
 
             for (operation in response.operations.sortedBy { it.seq }) {
+                // Ignore anything already committed locally.
                 if (operation.seq <= cursor) continue
 
-                when (operation.type) {
-                    "track.update" -> {
+                when {
+                    // These operations originated on this tablet. Their local
+                    // changes have already been applied; only checkpoint the
+                    // sequence so that they are not replayed indefinitely.
+                    operation.origin == "tab" -> {
+                        // Intentionally no local action.
+                    }
+
+                    operation.type == "track.update" -> {
                         val cloudTrackId = operation.targetId
                             ?: error("track.update has no target_id.")
 
@@ -63,29 +72,34 @@ class TabletSyncEngine(
                         )
                     }
 
-                    "track.delete" -> {
+                    operation.type == "track.delete" -> {
                         val cloudTrackId = operation.targetId
                             ?: error("track.delete has no target_id.")
 
                         incomingLyricsCoordinator.onTrackDeleted(cloudTrackId)
                     }
 
-                    "transfer.ready" -> {
+                    operation.type == "transfer.ready" -> {
                         incomingLyricsCoordinator.onTransferReady(
                             operation.payload
                         )
                     }
 
                     else -> {
+                        // Do not checkpoint an operation we have not implemented.
+                        // It must remain eligible for replay after its handler
+                        // is added.
                         error(
-                            "Unsupported incoming cloud operation '${operation.type}' " +
-                                    "at sequence ${operation.seq}. Cursor has not advanced."
+                            "Unsupported incoming cloud operation " +
+                                    "'${operation.type}' from origin " +
+                                    "'${operation.origin}' at sequence " +
+                                    "${operation.seq}. Cursor has not advanced."
                         )
                     }
                 }
 
-                // Advance only after the operation has been safely persisted
-                // or processed. A failure leaves it eligible for replay.
+                // Persist the checkpoint only after this operation has been
+                // handled (or identified as our own tablet-originated echo).
                 outbox.applyCloudSyncSequence(operation.seq)
                 cursor = operation.seq
             }
@@ -95,10 +109,15 @@ class TabletSyncEngine(
             }
 
             if (response.operations.isEmpty()) {
-                error("Cloud sync reported more operations but returned an empty page.")
+                error(
+                    "Cloud sync reported more operations " +
+                            "but returned an empty page."
+                )
             }
         }
 
+        // Retry transfers that were previously waiting for metadata/storage,
+        // or failed during an earlier run.
         incomingLyricsCoordinator.recoverPendingTransfers()
     }
 
@@ -109,9 +128,11 @@ class TabletSyncEngine(
 
                 try {
                     pullCloudOperations()
-                } catch (t: Throwable) {
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
                     preparationErrors +=
-                        "Cloud pull: ${t.message ?: "Incoming sync failed"}"
+                        "Cloud pull: ${e.message ?: "Incoming sync failed"}"
                 }
                 // Recover unfinished lyrics jobs and detect local lyrics
                 // changes on tracks already registered in the cloud.
@@ -119,9 +140,11 @@ class TabletSyncEngine(
                 for (track in dao.getRegisteredAudioTracks()) {
                     try {
                         lyricsCoordinator.syncTrack(track.id)
-                    } catch (t: Throwable) {
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
                         preparationErrors +=
-                            "${track.id}: ${t.message ?: "Lyrics preparation failed"}"
+                            "${track.id}: ${e.message ?: "Lyrics preparation failed"}"
                     }
                 }
 
@@ -308,8 +331,13 @@ class TabletSyncEngine(
                 // lyrics work. A later sync run can recover if upload fails.
                 outbox.confirmOperation(result.opId)
 
-                runCatching {
+                try {
                     lyricsCoordinator.onTrackRegistered(localTrackId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Registration is already acknowledged. The next sync run
+                    // can retry lyrics preparation.
                 }
             }
 
