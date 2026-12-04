@@ -54,7 +54,8 @@ data class TrackEntity(
     @ColumnInfo(name = "last_verified_at") val lastVerifiedAt: String?,
     @ColumnInfo(name = "last_error") val lastError: String? = null,
     @ColumnInfo(name = "cloud_track_id")
-    val cloudTrackId: String? = null
+    val cloudTrackId: String? = null,
+    @ColumnInfo(name = "cloud_lyrics_json") val cloudLyricsJson: String = "[]"
 )
 
 @Entity(
@@ -208,6 +209,11 @@ data class LyricsTransferJobEntity(
     val updatedAt: String
 )
 
+data class CloudLyricsStateRow(
+    val lang: String,
+    val filename: String,
+    val sha256: String
+)
 @Dao
 interface MediaDao {
 
@@ -306,21 +312,55 @@ interface MediaDao {
 
     @Query(
         """
-    SELECT * FROM lyrics_transfer_jobs
-    WHERE state != 'QUEUED'
-    ORDER BY created_at ASC
-    """
+        SELECT * FROM lyrics_transfer_jobs
+        WHERE op_id = :opId
+        LIMIT 1
+        """
     )
-    suspend fun getUnqueuedLyricsTransferJobs(): List<LyricsTransferJobEntity>
+    suspend fun getLyricsTransferJobByOpId(
+        opId: String
+    ): LyricsTransferJobEntity?
+
     @Query(
         """
-    SELECT * FROM lyrics_transfer_jobs
-    WHERE track_id = :trackId
-    ORDER BY created_at DESC
-    LIMIT 1
+    UPDATE tracks
+    SET cloud_lyrics_json = :snapshotJson
+    WHERE _id = :trackId
     """
     )
-    suspend fun getLatestLyricsTransferJob(trackId: String): LyricsTransferJobEntity?
+    suspend fun updateTrackCloudLyricsSnapshot(
+        trackId: String,
+        snapshotJson: String
+    )
+
+    @Query(
+        """
+    UPDATE lyrics
+    SET cloud_sha256 = NULL,
+        cloud_filename = NULL
+    WHERE track_id = :trackId
+    """
+    )
+    suspend fun clearLyricsCloudMetadata(trackId: String)
+
+    @Query(
+        """
+    UPDATE lyrics
+    SET cloud_sha256 = :sha256,
+        cloud_filename = :filename
+    WHERE track_id = :trackId
+      AND lang = :lang
+      AND filename = :filename
+      AND sha256 = :sha256
+    """
+    )
+    suspend fun markLyricsCloudBacked(
+        trackId: String,
+        lang: String,
+        filename: String,
+        sha256: String
+    )
+
     @Query(
         """
     UPDATE lyrics_transfer_jobs
@@ -341,6 +381,55 @@ interface MediaDao {
 
     @Query("DELETE FROM lyrics_transfer_jobs WHERE job_id = :jobId")
     suspend fun deleteLyricsTransferJob(jobId: String)
+    @Transaction
+    suspend fun acknowledgeLyricsTransferJob(
+        jobId: String,
+        trackId: String,
+        opId: String,
+        snapshotJson: String,
+        entries: List<CloudLyricsStateRow>,
+        updatedAt: String
+    ) {
+        updateTrackCloudLyricsSnapshot(trackId, snapshotJson)
+
+        clearLyricsCloudMetadata(trackId)
+
+        for (entry in entries) {
+            markLyricsCloudBacked(
+                trackId = trackId,
+                lang = entry.lang,
+                filename = entry.filename,
+                sha256 = entry.sha256
+            )
+        }
+
+        updateLyricsTransferJob(
+            jobId = jobId,
+            state = "COMPLETE",
+            transferId = null,
+            expiresAt = null,
+            updatedAt = updatedAt
+        )
+
+        markSyncOperationConfirmed(opId)
+    }
+
+    @Transaction
+    suspend fun ignoreLyricsTransferJob(
+        jobId: String,
+        opId: String,
+        updatedAt: String
+    ) {
+        updateLyricsTransferJob(
+            jobId = jobId,
+            state = "IGNORED",
+            transferId = null,
+            expiresAt = null,
+            updatedAt = updatedAt
+        )
+
+        markSyncOperationConfirmed(opId)
+    }
 }
 
 @Database(
@@ -353,7 +442,7 @@ interface MediaDao {
         SyncOperationEntity::class,
         LyricsTransferJobEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class MediaDatabase : RoomDatabase() {
@@ -434,6 +523,17 @@ abstract class MediaDatabase : RoomDatabase() {
             CREATE INDEX IF NOT EXISTS
             index_lyrics_transfer_jobs_created_at
             ON lyrics_transfer_jobs(created_at)
+            """.trimIndent()
+                    )
+                }
+
+            },
+            object : Migration(2, 3) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+            ALTER TABLE tracks
+            ADD COLUMN cloud_lyrics_json TEXT NOT NULL DEFAULT '[]'
             """.trimIndent()
                     )
                 }
