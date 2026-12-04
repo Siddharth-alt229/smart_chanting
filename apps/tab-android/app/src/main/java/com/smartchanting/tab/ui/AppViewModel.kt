@@ -151,6 +151,7 @@ class AppViewModel(
                     TabConnectionService.startService(appContext)
                     _uiState.value = ScreenState.LoggedIn(session = onlineSession, statusNotice = null)
                     triggerCoalescedDeviceFetch()
+                    syncPendingOperations()
                 },
                 onFailure = { error ->
                     when (error) {
@@ -189,6 +190,7 @@ class AppViewModel(
                 return@launch
             }
             triggerCoalescedDeviceFetch()
+            syncPendingOperations()
         }
     }
 
@@ -204,6 +206,19 @@ class AppViewModel(
                 return@launch
             }
             triggerCoalescedDeviceFetch()
+            syncPendingOperations()
+        }
+    }
+
+    private suspend fun syncPendingOperations() {
+        if (_uiState.value !is ScreenState.LoggedIn || !hasNetworkProvider()) {
+            return
+        }
+
+        runCatching {
+            (appContext.applicationContext as SmartChantingApp)
+                .syncEngine
+                .syncNow()
         }
     }
 
@@ -218,6 +233,7 @@ class AppViewModel(
             val refreshed = ensureFreshTokenForRecovery()
             if (refreshed) {
                 triggerCoalescedDeviceFetch()
+                syncPendingOperations()
             }
         }
     }
@@ -270,6 +286,7 @@ class AppViewModel(
         when (val refresh = authRepository.refreshAccessToken(force = true)) {
             is RefreshOutcome.Refreshed -> {
                 triggerCoalescedDeviceFetch()
+                syncPendingOperations()
             }
             is RefreshOutcome.SessionDead -> {
                 stopBackoff()
@@ -346,13 +363,6 @@ class AppViewModel(
                     stopBackoff()
                     TabConnectionService.stopService(appContext)
                     _uiState.value = ScreenState.Locked(LoginFormState())
-                    viewModelScope.launch {
-                        runCatching {
-                            (appContext.applicationContext as SmartChantingApp)
-                                .syncEngine
-                                .syncNow()
-                        }
-                    }
                     return
                 }
                 val wasOffline = !current.session.isOnline
@@ -423,6 +433,7 @@ class AppViewModel(
                     val refreshed = ensureFreshTokenForRecovery()
                     if (refreshed) {
                         triggerCoalescedDeviceFetch()
+                        syncPendingOperations()
                     }
                     if ((_uiState.value as? ScreenState.LoggedIn)?.session?.isOnline == true) {
                         break

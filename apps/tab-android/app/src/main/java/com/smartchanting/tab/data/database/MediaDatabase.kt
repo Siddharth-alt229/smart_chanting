@@ -345,6 +345,15 @@ interface MediaDao {
     )
     fun observePendingSyncOperations(): Flow<List<SyncOperationEntity>>
 
+    @Query(
+        """
+        SELECT * FROM lyrics_transfer_jobs
+        WHERE track_id = :trackId
+        ORDER BY created_at DESC
+        LIMIT 1
+        """
+    )
+
     suspend fun getLatestLyricsTransferJob(
         trackId: String
     ): LyricsTransferJobEntity?

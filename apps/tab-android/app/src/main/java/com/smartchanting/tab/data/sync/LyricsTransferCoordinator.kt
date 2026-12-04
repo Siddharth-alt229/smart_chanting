@@ -379,7 +379,9 @@ class LyricsTransferCoordinator(
         val job = dao.getLyricsTransferJobByOpId(result.opId)
             ?: return
 
-        if (job.state != STATE_QUEUED) {
+        if (job.state != STATE_QUEUED &&
+            job.state != STATE_TRANSFER_READY
+        ) {
             return
         }
 
