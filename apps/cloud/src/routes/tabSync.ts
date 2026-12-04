@@ -12,7 +12,7 @@ import { TransferModel } from "../models/Transfer.ts";
 import {
   createPrivateDownloadUrl,
   createRawUploadSignature,
-  verifyRawAsset,
+  verifyRawAssets,
   deleteRawAssets,
 } from "../services/cloudinary.ts";
 import { recordSyncOperation } from "../services/mediaSync.ts";
@@ -712,6 +712,11 @@ export function createTabSyncRouter(
           file.size_bytes,
         );
       }
+
+      await verifyRawAssets(config, transfer.files.map((file) => ({
+        publicId: file.parts[0].public_id,
+        expectedBytes: file.size_bytes,
+      })));
 
       const updated = await TransferModel.updateOne(
         {

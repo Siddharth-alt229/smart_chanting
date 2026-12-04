@@ -76,6 +76,8 @@ export async function verifyRawAssets(
       url.searchParams.append("public_ids[]", asset.publicId);
     }
 
+    url.searchParams.set("max_results", "100");
+
     const response = await fetch(url, {
       headers: { authorization: cloudinaryAuth(config) },
     });
