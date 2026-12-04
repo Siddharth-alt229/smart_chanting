@@ -33,6 +33,7 @@ export interface TransferDoc extends Document {
   acknowledged_at: Date | null;
   created_at: Date;
   updated_at: Date;
+  purpose: "media" | "lyrics_update";
 }
 
 const PartSchema = new Schema<TransferPart>(
@@ -70,6 +71,11 @@ const TransferSchema = new Schema<TransferDoc>(
   {
     device_id: { type: Schema.Types.ObjectId, ref: "Device", required: true },
     track_id: { type: Schema.Types.ObjectId, ref: "Track", required: true },
+    purpose: {
+      type: String,
+      enum: ["media", "lyrics_update"],
+      default: "media",
+    },
     files: { type: [FileSchema], required: true },
     size_bytes: { type: Number, required: true, min: 1 },
     status: {

@@ -18,7 +18,12 @@ export interface TrackDoc extends Document {
   size_bytes: number;
   duration_ms: number;
   sha256: string;
-  lyrics: Array<{ lang: string; filename: string; sha256: string }>;
+  lyrics: Array<{
+    lang: string;
+    filename: string;
+    sha256: string;
+    asset_public_id?: string | null;
+  }>;
   state: TrackState;
   revision: number;
   created_by: Types.ObjectId;
@@ -32,6 +37,7 @@ const LyricsSchema = new Schema(
     lang: { type: String, required: true, trim: true },
     filename: { type: String, required: true, trim: true },
     sha256: { type: String, required: true, lowercase: true },
+    asset_public_id: { type: String, default: null }
   },
   { _id: false },
 );

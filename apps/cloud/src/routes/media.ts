@@ -16,6 +16,7 @@ import {
   createRawUploadSignature,
   verifyRawAsset,
   deleteRawAssets,
+  createPrivateDownloadUrl
 } from "../services/cloudinary.ts";
 import { recordSyncOperation } from "../services/mediaSync.ts";
 
@@ -104,7 +105,11 @@ export function createMediaRouter(config: AppConfig): Router {
         size_bytes: track.size_bytes,
         duration_ms: track.duration_ms,
         sha256: track.sha256,
-        lyrics: track.lyrics,
+        lyrics: track.lyrics.map(({ lang, filename, sha256 }) => ({
+          lang,
+          filename,
+          sha256,
+        })),
         state: track.state,
         revision: track.revision,
         created_at: track.created_at.toISOString(),
@@ -112,6 +117,39 @@ export function createMediaRouter(config: AppConfig): Router {
       })),
     });
   }));
+
+  // GET /devices/:id/tracks/:trackId/lyrics/:filename/url
+  router.get(
+    "/:id/tracks/:trackId/lyrics/:filename/url",
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      const trackId = String(req.params.trackId);
+      const filename = String(req.params.filename);
+
+      await requireMember(deviceId, String(req.auth!.user._id));
+
+      const track = await requireTrack(deviceId, trackId);
+
+      const lyric = track.lyrics.find(
+        (entry) => entry.filename === filename,
+      );
+
+      if (!lyric || !lyric.asset_public_id) {
+        throw new AppError(404, "NOT_FOUND", "Stored lyrics file not found");
+      }
+
+      res.json({
+        filename: lyric.filename,
+        url: createPrivateDownloadUrl(
+          config,
+          lyric.asset_public_id,
+          "bin",
+          300,
+        ),
+        expires_in: 300,
+      });
+    }),
+  );
 
   // GET /devices/:id/albums
   router.get("/:id/albums", asyncHandler(async (req, res) => {
@@ -783,7 +821,11 @@ export function createMediaRouter(config: AppConfig): Router {
               size_bytes: createdTrack.size_bytes,
               duration_ms: createdTrack.duration_ms,
               sha256: createdTrack.sha256,
-              lyrics: createdTrack.lyrics,
+              lyrics: track.lyrics.map(({ lang, filename, sha256 }) => ({
+                lang,
+                filename,
+                sha256,
+              })),
               state: createdTrack.state,
               revision: createdTrack.revision,
               transfer_id: String(createdTransfer._id),
@@ -818,6 +860,7 @@ export function createMediaRouter(config: AppConfig): Router {
       const transfer = await TransferModel.findOne({
         _id: transferId,
         device_id: deviceId,
+        purpose: { $ne: "lyrics_update" },
         status: "uploading",
         expires_at: { $gt: new Date() },
       }).exec();
@@ -901,6 +944,7 @@ export function createMediaRouter(config: AppConfig): Router {
       const transfer = await TransferModel.findOne({
         _id: transferId,
         device_id: deviceId,
+        purpose: { $ne: "lyrics_update" },
         status: "uploading",
         expires_at: { $gt: new Date() },
       }).exec();
@@ -972,6 +1016,7 @@ export function createMediaRouter(config: AppConfig): Router {
       const transfer = await TransferModel.findOne({
         _id: req.params.tid,
         device_id: req.params.id,
+        purpose: { $ne: "lyrics_update" },
         status: { $in: ["uploading", "ready"] },
       }).exec();
       if (!transfer) throw new AppError(404, "NOT_FOUND", "Transfer not found");

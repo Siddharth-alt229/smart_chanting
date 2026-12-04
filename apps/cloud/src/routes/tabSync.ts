@@ -11,9 +11,47 @@ import { SyncOpModel } from "../models/SyncOp.ts";
 import { TransferModel } from "../models/Transfer.ts";
 import {
   createPrivateDownloadUrl,
+  createRawUploadSignature,
+  verifyRawAsset,
   deleteRawAssets,
 } from "../services/cloudinary.ts";
 import { recordSyncOperation } from "../services/mediaSync.ts";
+
+const MAX_LYRICS_FILE_BYTES = 9 * 1024 * 1024;
+const LYRICS_TRANSFER_TTL_MS = 24 * 60 * 60 * 1000;
+
+function validHash(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
+}
+
+function validLyricsFilename(value: unknown): value is string {
+  return typeof value === "string" &&
+    value.length <= 120 &&
+    /^[A-Za-z0-9][A-Za-z0-9 _.-]*\.(?:txt|md)$/i.test(value) &&
+    !value.includes("..");
+}
+
+function validLyricsLanguage(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(value);
+}
+
+function sameOperationPayload(
+  type: string,
+  stored: unknown,
+  incoming: unknown,
+): boolean {
+  const a = { ...(stored as Record<string, unknown>) };
+  const b = { ...(incoming as Record<string, unknown>) };
+
+  // The backend adds revision to the stored lyrics-update event.
+  if (type === "track.lyrics.update") {
+    delete a.revision;
+    delete b.revision;
+  }
+
+  return JSON.stringify(a) === JSON.stringify(b);
+}
 
 function isUuid(value: unknown): value is string {
   return typeof value === "string" &&
@@ -76,7 +114,7 @@ async function writeTabOperation(
       existing.origin === "tab" &&
       existing.type === params.type &&
       existing.target_id === params.targetId &&
-      JSON.stringify(existing.payload) === JSON.stringify(params.payload);
+      sameOperationPayload(params.type, existing.payload, params.payload);
 
     if (!same) {
       throw new AppError(
@@ -181,6 +219,8 @@ export function createTabSyncRouter(
       const payload = operation.payload as Record<string, unknown>;
       const session = await mongoose.startSession();
 
+      let obsoleteLyricsAssets: string[] = [];
+
       try {
         let result: Record<string, unknown> = {};
 
@@ -194,7 +234,7 @@ export function createTabSyncRouter(
             const same =
               existing.origin === "tab" &&
               existing.type === operation.type &&
-              JSON.stringify(existing.payload) === JSON.stringify(payload);
+              sameOperationPayload(operation.type, existing.payload, payload);
 
             if (!same) {
               throw new AppError(409, "VALIDATION_FAILED", "op_id was already used for a different operation");
@@ -319,6 +359,207 @@ export function createTabSyncRouter(
               tab_local_id: track.tab_local_id,
               duplicate: false,
             };
+          } else if (operation.type === "track.lyrics.update") {
+            const trackId = payload.track_id;
+            const transferId = payload.transfer_id;
+            const lyrics = payload.lyrics;
+
+            if (
+              typeof trackId !== "string" ||
+              !Types.ObjectId.isValid(trackId) ||
+              !Array.isArray(lyrics) ||
+              lyrics.length > 3
+            ) {
+              throw new AppError(400, "VALIDATION_FAILED", "Invalid lyrics update");
+            }
+
+            if (
+              transferId != null &&
+              (typeof transferId !== "string" || !Types.ObjectId.isValid(transferId))
+            ) {
+              throw new AppError(400, "VALIDATION_FAILED", "Invalid transfer_id");
+            }
+
+            const track = await TrackModel.findOne({
+              _id: trackId,
+              device_id: deviceId,
+            }).session(session).exec();
+
+            if (!track) {
+              throw new AppError(404, "NOT_FOUND", "Track not found");
+            }
+
+            if (track.deleted_at) {
+              const logged = await writeTabOperation({
+                deviceId,
+                actorUserId,
+                opId: operation.op_id,
+                type: "track.lyrics.update",
+                targetId: String(track._id),
+                payload,
+              }, session);
+
+              result = {
+                op_id: operation.op_id,
+                seq: logged.seq,
+                ignored: "deleted",
+              };
+              return;
+            }
+
+              if (track.media_type !== "audio") {
+                throw new AppError(400, "VALIDATION_FAILED", "Video tracks cannot contain lyrics");
+              }
+
+              const languages = new Set<string>();
+              const filenames = new Set<string>();
+
+              for (const item of lyrics) {
+                if (
+                  !item ||
+                  !validLyricsLanguage(item.lang) ||
+                  !validLyricsFilename(item.filename) ||
+                  !validHash(item.sha256)
+                ) {
+                  throw new AppError(400, "VALIDATION_FAILED", "Invalid lyrics metadata");
+                }
+
+                const lang = item.lang.toLowerCase();
+                const filename = item.filename.toLowerCase();
+
+                if (languages.has(lang) || filenames.has(filename)) {
+                  throw new AppError(400, "VALIDATION_FAILED", "Duplicate lyrics language or filename");
+                }
+
+                languages.add(lang);
+                filenames.add(filename);
+              }
+
+              const transfer = transferId
+                ? await TransferModel.findOne({
+                    _id: transferId,
+                    device_id: deviceId,
+                    track_id: track._id,
+                    purpose: "lyrics_update",
+                    status: "ready",
+                    expires_at: { $gt: new Date() },
+                  }).session(session).exec()
+                : null;
+
+              if (transferId && !transfer) {
+                throw new AppError(409, "VALIDATION_FAILED", "Lyrics transfer is unavailable or already consumed");
+              }
+
+              const uploadedFiles = new Map(
+                (transfer?.files ?? []).map((file) => [file.name.toLowerCase(), file]),
+              );
+
+              const usedUploads = new Set<string>();
+
+              const nextLyrics = lyrics.map((item: any) => {
+                const lang = item.lang.toLowerCase();
+                const filename = item.filename;
+                const sha256 = item.sha256.toLowerCase();
+
+                // Reuse an existing cloud asset if this exact lyric entry is unchanged.
+                const existing = track.lyrics.find((entry) =>
+                  entry.lang.toLowerCase() === lang &&
+                  entry.filename === filename &&
+                  entry.sha256 === sha256 &&
+                  Boolean(entry.asset_public_id)
+                );
+
+                if (existing) {
+                  return {
+                    lang,
+                    filename,
+                    sha256,
+                    asset_public_id: existing.asset_public_id,
+                  };
+                }
+
+                // Otherwise, this entry must be supplied by the new upload transfer.
+                const file = uploadedFiles.get(filename.toLowerCase());
+
+                if (
+                  !file ||
+                  file.sha256 !== sha256 ||
+                  file.part_count !== 1 ||
+                  file.parts.length !== 1
+                ) {
+                  throw new AppError(
+                    400,
+                    "VALIDATION_FAILED",
+                    "A new or changed lyrics file must be uploaded",
+                    { filename },
+                  );
+                }
+
+                usedUploads.add(filename.toLowerCase());
+
+                return {
+                  lang,
+                  filename,
+                  sha256,
+                  asset_public_id: file.parts[0].public_id,
+                };
+              });
+
+              if (usedUploads.size !== uploadedFiles.size) {
+                throw new AppError(
+                  400,
+                  "VALIDATION_FAILED",
+                  "Lyrics transfer contains files not used by the update",
+                );
+              }
+
+              if (uploadedFiles.size > 0 && !transfer) {
+                throw new AppError(400, "VALIDATION_FAILED", "Lyrics transfer is required");
+              }
+
+              const retainedAssets = new Set(
+                nextLyrics
+                  .map((entry: any) => entry.asset_public_id)
+                  .filter(Boolean),
+              );
+
+              const obsoleteAssets = track.lyrics
+                .map((entry) => entry.asset_public_id)
+                .filter((id): id is string => Boolean(id) && !retainedAssets.has(id));
+
+              track.lyrics = nextLyrics;
+              track.revision += 1;
+
+              await track.save({ session });
+
+              if (transfer) {
+                transfer.status = "delivered";
+                transfer.acknowledged_at = new Date();
+                await transfer.save({ session });
+              }
+
+              const logged = await writeTabOperation({
+                deviceId,
+                actorUserId,
+                opId: operation.op_id,
+                type: "track.lyrics.update",
+                targetId: String(track._id),
+                payload: {
+                  ...payload,
+                  revision: track.revision,
+                },
+              }, session);
+
+              result = {
+                op_id: operation.op_id,
+                seq: logged.seq,
+                track_id: String(track._id),
+                revision: track.revision,
+                duplicate: false,
+              };
+
+              // Save obsolete IDs for cleanup after the transaction commits.
+              obsoleteLyricsAssets = obsoleteAssets;
           } else if (operation.type === "track.rename") {
             const localId = payload.tab_local_id;
             const cloudId = payload.track_id;
@@ -413,6 +654,15 @@ export function createTabSyncRouter(
           }
         });
 
+        if (obsoleteLyricsAssets.length > 0) {
+          try {
+            await deleteRawAssets(config, obsoleteLyricsAssets);
+          } catch {
+            // The metadata transaction has committed. Failed cleanup only leaves
+            // orphaned old assets; it must not make the client retry the update.
+          }
+        }
+
         results.push(result);
       } finally {
         await session.endSession();
@@ -421,6 +671,179 @@ export function createTabSyncRouter(
 
     res.json({ results });
   }));
+
+  // POST /tab/lyrics-transfers/:tid/complete
+  router.post(
+    "/lyrics-transfers/:tid/complete",
+    asyncHandler(async (req, res) => {
+      const { deviceId } = await tabIdentity(req);
+      const transferId = String(req.params.tid);
+
+      if (!Types.ObjectId.isValid(transferId)) {
+        throw new AppError(400, "VALIDATION_FAILED", "Invalid transfer ID");
+      }
+
+      const transfer = await TransferModel.findOne({
+        _id: transferId,
+        device_id: deviceId,
+        purpose: "lyrics_update",
+        status: "uploading",
+        expires_at: { $gt: new Date() },
+      }).exec();
+
+      if (!transfer) {
+        throw new AppError(404, "NOT_FOUND", "Active lyrics transfer not found");
+      }
+
+      for (const file of transfer.files) {
+        if (file.part_count !== 1 || file.parts.length !== 1) {
+          throw new AppError(400, "VALIDATION_FAILED", "Invalid lyrics transfer parts");
+        }
+
+        await verifyRawAsset(
+          config,
+          file.parts[0].public_id,
+          file.size_bytes,
+        );
+      }
+
+      const updated = await TransferModel.updateOne(
+        {
+          _id: transferId,
+          device_id: deviceId,
+          purpose: "lyrics_update",
+          status: "uploading",
+          expires_at: { $gt: new Date() },
+        },
+        { $set: { status: "ready" } },
+      ).exec();
+
+      if (updated.modifiedCount !== 1) {
+        throw new AppError(409, "VALIDATION_FAILED", "Lyrics transfer state changed");
+      }
+
+      res.json({
+        transfer_id: transferId,
+        status: "ready",
+      });
+    }),
+  );
+
+  // POST /tab/tracks/:trackId/lyrics-transfers
+  router.post(
+    "/tracks/:trackId/lyrics-transfers",
+    asyncHandler(async (req, res) => {
+      const { deviceId, actorUserId } = await tabIdentity(req);
+      const trackId = String(req.params.trackId);
+      const input = req.body?.files;
+
+      if (!Types.ObjectId.isValid(trackId)) {
+        throw new AppError(400, "VALIDATION_FAILED", "Invalid track ID");
+      }
+
+      if (!Array.isArray(input) || input.length < 1 || input.length > 3) {
+        throw new AppError(400, "VALIDATION_FAILED", "files must contain 1–3 entries");
+      }
+
+      const track = await TrackModel.findOne({
+        _id: trackId,
+        device_id: deviceId,
+        deleted_at: null,
+      }).exec();
+
+      if (!track) throw new AppError(404, "NOT_FOUND", "Track not found");
+
+      if (track.media_type !== "audio") {
+        throw new AppError(400, "VALIDATION_FAILED", "Video tracks cannot contain lyrics");
+      }
+
+      const languages = new Set<string>();
+      const filenames = new Set<string>();
+
+      for (const file of input) {
+        if (
+          !file ||
+          !validLyricsLanguage(file.lang) ||
+          !validLyricsFilename(file.filename) ||
+          !Number.isInteger(file.size_bytes) ||
+          file.size_bytes < 1 ||
+          file.size_bytes > MAX_LYRICS_FILE_BYTES ||
+          !validHash(file.sha256)
+        ) {
+          throw new AppError(400, "VALIDATION_FAILED", "Invalid lyrics file descriptor");
+        }
+
+        const lang = file.lang.toLowerCase();
+        const filename = file.filename.toLowerCase();
+
+        if (languages.has(lang) || filenames.has(filename)) {
+          throw new AppError(400, "VALIDATION_FAILED", "Duplicate lyrics language or filename");
+        }
+
+        languages.add(lang);
+        filenames.add(filename);
+      }
+
+      const transferId = new Types.ObjectId();
+      const expiresAt = new Date(Date.now() + LYRICS_TRANSFER_TTL_MS);
+
+      const transferFiles = input.map((file: any) => {
+        const publicId = [
+          "smart-chanting",
+          deviceId,
+          String(transferId),
+          `${encodeURIComponent(file.filename)}_0.bin`,
+        ].join("/");
+
+        return {
+          name: file.filename,
+          size_bytes: file.size_bytes,
+          sha256: file.sha256.toLowerCase(),
+          part_count: 1,
+          parts: [{
+            n: 0,
+            public_id: publicId,
+            size_bytes: file.size_bytes,
+            sha256: file.sha256.toLowerCase(),
+          }],
+        };
+      });
+
+      const totalBytes = transferFiles.reduce(
+        (sum, file) => sum + file.size_bytes,
+        0,
+      );
+
+      const [transfer] = await TransferModel.create([{
+        _id: transferId,
+        device_id: new Types.ObjectId(deviceId),
+        track_id: track._id,
+        purpose: "lyrics_update",
+        files: transferFiles,
+        size_bytes: totalBytes,
+        status: "uploading",
+        expires_at: expiresAt,
+        created_by: new Types.ObjectId(actorUserId),
+        acknowledged_at: null,
+      }]);
+
+      const uploads = transfer.files.map((file, index) => ({
+        lang: input[index].lang,
+        filename: file.name,
+        ...createRawUploadSignature(
+          config,
+          file.parts[0].public_id,
+        ),
+      }));
+
+      res.status(201).json({
+        track_id: trackId,
+        transfer_id: String(transfer._id),
+        expires_at: expiresAt.toISOString(),
+        uploads,
+      });
+    }),
+  );
 
   // POST /tab/manifest
   // card_present=false means do not mark anything missing.
@@ -492,6 +915,7 @@ export function createTabSyncRouter(
       _id: transferId,
       device_id: deviceId,
       status: "ready",
+      lyrics: track.lyrics,
       expires_at: { $gt: new Date() },
     }).exec();
 
@@ -538,6 +962,7 @@ export function createTabSyncRouter(
     const transfer = await TransferModel.findOne({
       _id: transferId,
       device_id: deviceId,
+      purpose: { $ne: "lyrics_update" },
       status: { $in: ["ready", "delivered"] },
     }).exec();
     if (!transfer) throw new AppError(404, "NOT_FOUND", "Transfer not found");
