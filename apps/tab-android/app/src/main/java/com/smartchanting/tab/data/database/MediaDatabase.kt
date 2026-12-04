@@ -753,7 +753,7 @@ abstract class MediaDatabase : RoomDatabase() {
                 transfer_id TEXT NOT NULL PRIMARY KEY,
                 cloud_track_id TEXT NOT NULL,
                 state TEXT NOT NULL,
-                staged_files_json TEXT NOT NULL DEFAULT '[]',
+                staged_files_json TEXT NOT NULL,
                 last_error TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL

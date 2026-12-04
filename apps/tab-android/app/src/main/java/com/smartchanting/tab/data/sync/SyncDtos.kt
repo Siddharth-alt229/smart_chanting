@@ -87,7 +87,6 @@ data class SyncPushResult(
 )
 
 @Serializable
-@Serializable
 data class SyncPullOperation(
     val seq: Long,
     val type: String,
