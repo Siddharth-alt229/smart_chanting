@@ -82,7 +82,7 @@ data class SyncPushResult(
     val tabLocalId: String? = null,
     val revision: Long? = null,
     val duplicate: Boolean = false,
-    val ignored: Boolean = false,
+    val ignored: String? = null,
     val deleted: Boolean = false
 )
 

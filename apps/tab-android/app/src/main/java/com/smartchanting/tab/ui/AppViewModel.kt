@@ -94,6 +94,21 @@ class AppViewModel(
                 _uiState.value = ScreenState.Locked(LoginFormState())
             }
         }
+        viewModelScope.launch {
+            val app = appContext.applicationContext as SmartChantingApp
+
+            app.mediaDao.observePendingSyncOperations().collect { pending ->
+                if (
+                    pending.isNotEmpty() &&
+                    _uiState.value is ScreenState.LoggedIn &&
+                    hasNetworkProvider()
+                ) {
+                    runCatching {
+                        app.syncEngine.syncNow()
+                    }
+                }
+            }
+        }
     }
 
     fun onUsernameChanged(value: String) {
@@ -331,6 +346,13 @@ class AppViewModel(
                     stopBackoff()
                     TabConnectionService.stopService(appContext)
                     _uiState.value = ScreenState.Locked(LoginFormState())
+                    viewModelScope.launch {
+                        runCatching {
+                            (appContext.applicationContext as SmartChantingApp)
+                                .syncEngine
+                                .syncNow()
+                        }
+                    }
                     return
                 }
                 val wasOffline = !current.session.isOnline

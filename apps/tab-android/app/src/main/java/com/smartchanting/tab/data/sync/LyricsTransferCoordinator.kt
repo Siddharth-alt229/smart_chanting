@@ -385,7 +385,7 @@ class LyricsTransferCoordinator(
 
         val now = Instant.now().toString()
 
-        if (result.ignored) {
+        if (result.ignored != null) {
             dao.ignoreLyricsTransferJob(
                 jobId = job.jobId,
                 opId = job.opId,

@@ -1,0 +1,299 @@
+
+package com.smartchanting.tab.data.sync
+
+import com.smartchanting.tab.data.AuthRepository
+import com.smartchanting.tab.data.RefreshOutcome
+import com.smartchanting.tab.data.database.MediaDao
+import com.smartchanting.tab.data.database.SyncOperationEntity
+import com.smartchanting.tab.data.repository.SyncOutboxSink
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+data class SyncRunResult(
+    val pushedOperations: Int,
+    val deferredOperations: Int,
+    val lyricsPreparationErrors: List<String>
+)
+
+class TabletSyncEngine(
+    private val dao: MediaDao,
+    private val outbox: SyncOutboxSink,
+    private val api: CloudMediaApiClient,
+    private val authRepository: AuthRepository,
+    private val lyricsCoordinator: LyricsTransferCoordinator
+) {
+    private val mutex = Mutex()
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    suspend fun syncNow(): SyncRunResult =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val preparationErrors = mutableListOf<String>()
+
+                // Recover unfinished lyrics jobs and detect local lyrics
+                // changes on tracks already registered in the cloud.
+                for (track in dao.getRegisteredAudioTracks()) {
+                    try {
+                        lyricsCoordinator.syncTrack(track.id)
+                    } catch (t: Throwable) {
+                        preparationErrors +=
+                            "${track.id}: ${t.message ?: "Lyrics preparation failed"}"
+                    }
+                }
+
+                var pushedCount = 0
+                var deferredCount = 0
+                var batchCount = 0
+
+                while (batchCount < MAX_BATCHES_PER_RUN) {
+                    val pending = outbox.pendingOperations()
+
+                    if (pending.isEmpty()) {
+                        deferredCount = 0
+                        break
+                    }
+
+                    val mapped = pending.mapNotNull { local ->
+                        toWireOperation(local)?.let { wire ->
+                            local to wire
+                        }
+                    }
+
+                    deferredCount = pending.size - mapped.size
+
+                    if (mapped.isEmpty()) break
+
+                    val batch = mapped.take(MAX_OPERATIONS_PER_REQUEST)
+                    val response = pushWithAuthRetry(
+                        batch.map { it.second }
+                    )
+
+                    val resultsById = response.results.associateBy { it.opId }
+                    var missingResult = false
+
+                    for ((local, wire) in batch) {
+                        val result = resultsById[wire.opId]
+
+                        if (result == null) {
+                            missingResult = true
+                            continue
+                        }
+
+                        acknowledge(local, result)
+                        pushedCount++
+                    }
+
+                    batchCount++
+
+                    // Do not repeatedly resend a malformed or incomplete
+                    // response in the same run. Unacknowledged operations
+                    // remain pending for the next attempt.
+                    if (missingResult) break
+                }
+
+                SyncRunResult(
+                    pushedOperations = pushedCount,
+                    deferredOperations = deferredCount,
+                    lyricsPreparationErrors = preparationErrors
+                )
+            }
+        }
+
+    private suspend fun toWireOperation(
+        local: SyncOperationEntity
+    ): SyncPushOperation? {
+        return when (local.opType) {
+            "TRACK_IMPORT" -> {
+                val track = dao.getTrackById(local.entityId) ?: return null
+
+                val aliases = runCatching {
+                    json.decodeFromString<List<String>>(
+                        track.voiceAliasesJson
+                    )
+                }.getOrDefault(emptyList())
+
+                val payload = buildJsonObject {
+                    put("tab_local_id", track.id)
+                    put("media_type", track.mediaType)
+                    put("title", track.title)
+                    put("voice_aliases", buildJsonArray {
+                        aliases.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                    put("format", track.format)
+                    put("size_bytes", track.sizeBytes)
+                    put("duration_ms", track.durationMs)
+                    put("sha256", track.sha256)
+
+                    // Lyrics are registered separately through the
+                    // signed lyrics-transfer workflow.
+                    put("lyrics", JsonArray(emptyList()))
+                }
+
+                SyncPushOperation(
+                    opId = local.opId,
+                    type = "track.register",
+                    payload = payload
+                )
+            }
+
+            "TRACK_RENAME" -> {
+                val payload = json.parseToJsonElement(
+                    local.payloadJson
+                ).jsonObject
+
+                val title = payload["title"]
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+                    ?: dao.getTrackById(local.entityId)?.title
+                    ?: return null
+
+                SyncPushOperation(
+                    opId = local.opId,
+                    type = "track.rename",
+                    payload = buildJsonObject {
+                        put("tab_local_id", local.entityId)
+                        put("title", title)
+                    }
+                )
+            }
+
+            "TRACK_DELETE" -> {
+                SyncPushOperation(
+                    opId = local.opId,
+                    type = "track.delete",
+                    payload = buildJsonObject {
+                        put("tab_local_id", local.entityId)
+                    }
+                )
+            }
+
+            "TRACK_LYRICS_UPDATE" -> {
+                val payload = json.parseToJsonElement(
+                    local.payloadJson
+                ).jsonObject
+
+                SyncPushOperation(
+                    opId = local.opId,
+                    type = "track.lyrics.update",
+                    payload = payload
+                )
+            }
+
+            // These are not supported by the tablet sync-push contract
+            // currently documented in docs/openapi.yaml.
+            "ALBUM_UPSERT",
+            "ALBUM_DELETE",
+            "LYRICS_UPSERT" -> null
+
+            else -> null
+        }
+    }
+
+    private suspend fun acknowledge(
+        local: SyncOperationEntity,
+        result: SyncPushResult
+    ) {
+        when (local.opType) {
+            "TRACK_IMPORT" -> {
+                if (result.ignored != null) {
+                    outbox.confirmOperation(result.opId)
+                    return
+                }
+
+                val cloudTrackId = result.trackId
+                    ?: error(
+                        "Registration result ${result.opId} has no track_id."
+                    )
+
+                val localTrackId = result.tabLocalId ?: local.entityId
+
+                require(localTrackId == local.entityId) {
+                    "Registration result returned an unexpected tab_local_id."
+                }
+
+                val updated = dao.setTrackCloudId(
+                    localTrackId = localTrackId,
+                    cloudTrackId = cloudTrackId
+                )
+
+                check(updated == 1) {
+                    "Could not persist cloud track ID for $localTrackId."
+                }
+
+                // Persist registration acknowledgement before beginning
+                // lyrics work. A later sync run can recover if upload fails.
+                outbox.confirmOperation(result.opId)
+
+                runCatching {
+                    lyricsCoordinator.onTrackRegistered(localTrackId)
+                }
+            }
+
+            "TRACK_LYRICS_UPDATE" -> {
+                lyricsCoordinator.onPushResult(result)
+
+                // Also covers legacy operations without a transfer-job row.
+                outbox.confirmOperation(result.opId)
+            }
+
+            else -> {
+                outbox.confirmOperation(result.opId)
+            }
+        }
+    }
+
+    private suspend fun pushWithAuthRetry(
+        operations: List<SyncPushOperation>
+    ): SyncPushResponse {
+        val token = obtainAccessToken(force = false)
+
+        return try {
+            api.pushOperations(operations, token)
+        } catch (error: CloudApiException) {
+            if (error.statusCode != 401) throw error
+
+            val refreshedToken = obtainAccessToken(force = true)
+            api.pushOperations(operations, refreshedToken)
+        }
+    }
+
+    private suspend fun obtainAccessToken(
+        force: Boolean
+    ): String {
+        return when (
+            val result = authRepository.refreshAccessToken(force)
+        ) {
+            is RefreshOutcome.Refreshed -> result.accessToken
+
+            is RefreshOutcome.TransientFailure -> throw result.error
+
+            RefreshOutcome.SessionDead ->
+                throw IllegalStateException("Tablet session has expired.")
+
+            RefreshOutcome.DeviceDeleted ->
+                throw IllegalStateException("This tablet has been removed.")
+        }
+    }
+
+    companion object {
+        private const val MAX_OPERATIONS_PER_REQUEST = 100
+        private const val MAX_BATCHES_PER_RUN = 10
+    }
+}

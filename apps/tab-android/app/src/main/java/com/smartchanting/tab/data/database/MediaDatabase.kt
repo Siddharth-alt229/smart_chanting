@@ -310,14 +310,41 @@ interface MediaDao {
     @Query("SELECT * FROM lyrics_transfer_jobs WHERE job_id = :jobId LIMIT 1")
     suspend fun getLyricsTransferJob(jobId: String): LyricsTransferJobEntity?
 
+
+
     @Query(
         """
-        SELECT * FROM lyrics_transfer_jobs
-        WHERE track_id = :trackId
-        ORDER BY created_at DESC
-        LIMIT 1
-        """
+    SELECT * FROM tracks
+    WHERE cloud_track_id IS NOT NULL
+      AND media_type = 'audio'
+      AND deleted_at IS NULL
+    ORDER BY created_at ASC
+    """
     )
+    suspend fun getRegisteredAudioTracks(): List<TrackEntity>
+
+    @Query(
+        """
+    UPDATE tracks
+    SET cloud_track_id = :cloudTrackId
+    WHERE _id = :localTrackId
+      AND (cloud_track_id IS NULL OR cloud_track_id = :cloudTrackId)
+    """
+    )
+    suspend fun setTrackCloudId(
+        localTrackId: String,
+        cloudTrackId: String
+    ): Int
+
+    @Query(
+        """
+    SELECT * FROM sync_operations
+    WHERE status = 'PENDING'
+    ORDER BY created_at ASC
+    """
+    )
+    fun observePendingSyncOperations(): Flow<List<SyncOperationEntity>>
+
     suspend fun getLatestLyricsTransferJob(
         trackId: String
     ): LyricsTransferJobEntity?
