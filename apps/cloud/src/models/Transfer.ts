@@ -68,6 +68,7 @@ const FileSchema = new Schema<TransferFile>(
   { _id: false },
 );
 
+
 const TransferSchema = new Schema<TransferDoc>(
   {
     device_id: { type: Schema.Types.ObjectId, ref: "Device", required: true },
@@ -87,13 +88,11 @@ const TransferSchema = new Schema<TransferDoc>(
     expires_at: { type: Date, required: true },
     created_by: { type: Schema.Types.ObjectId, ref: "User", required: true },
     acknowledged_at: { type: Date, default: null },
+    lyrics_applied_at: { type: Date, default: null },
   },
   { timestamps: { createdAt: "created_at", updatedAt: "updated_at" } },
-  lyrics_applied_at: {
-    type: Date,
-    default: null,
-  },
 );
+
 
 TransferSchema.index({ device_id: 1, status: 1, expires_at: 1 });
 TransferSchema.index({ track_id: 1, status: 1 });
