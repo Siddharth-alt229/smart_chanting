@@ -366,7 +366,7 @@ class IncomingLyricsTransferCoordinator(
 
             unchangedFiles[item.lang] = candidate
         }
-
+    try {
         for (item in desired) {
             val old = existing[item.lang]
             val stagedFile = stagedByName[item.filename]
@@ -434,7 +434,6 @@ class IncomingLyricsTransferCoordinator(
 
 // All files have been installed and verified.
 // Commit the database changes as one Room transaction.
-        try {
             dao.applyIncomingLyricsUpdate(
                 trackId = trackId,
                 entries = installedEntries,
