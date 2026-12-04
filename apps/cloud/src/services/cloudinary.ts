@@ -156,28 +156,35 @@ export function createPrivateDownloadUrl(
   return url.toString();
 }
 
+
 export async function deleteRawAssets(
   config: AppConfig,
   publicIds: string[],
 ): Promise<void> {
   if (publicIds.length === 0) return;
 
+  const url =
+    `https://api.cloudinary.com/v1_1/${encodeURIComponent(
+      config.cloudinaryCloudName,
+    )}/resources/raw/private`;
+
   for (let i = 0; i < publicIds.length; i += 100) {
     const batch = publicIds.slice(i, i + 100);
 
-    const response = await fetch(
-      `https://api.cloudinary.com/v1_1/${encodeURIComponent(
-        config.cloudinaryCloudName,
-      )}/resources/raw/private`,
-      {
-        method: "DELETE",
-        headers: {
-          authorization: cloudinaryAuth(config),
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ public_ids: batch }),
+    const body = new URLSearchParams();
+
+    for (const publicId of batch) {
+      body.append("public_ids[]", publicId);
+    }
+
+    const response = await fetch(url, {
+      method: "DELETE",
+      headers: {
+        authorization: cloudinaryAuth(config),
+        "content-type": "application/x-www-form-urlencoded",
       },
-    );
+      body: body.toString(),
+    });
 
     if (!response.ok) {
       throw new AppError(
