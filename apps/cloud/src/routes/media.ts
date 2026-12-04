@@ -562,45 +562,7 @@ export function createMediaRouter(config: AppConfig): Router {
       ) {
         throw new AppError(400, "VALIDATION_FAILED", "Invalid lyrics metadata");
       }
-
-      const mainFileName =
-        track.media_type === "video" ? "video.mp4" : `audio.${track.format}`;
-
-      const expectedNames = new Set([
-        mainFileName,
-        ...lyrics.map((item: { filename: string }) => item.filename),
-      ]);
-
-      const suppliedNames = files.map((file: { name: string }) => file.name);
-
-      if (
-        new Set(suppliedNames).size !== suppliedNames.length ||
-        suppliedNames.length !== expectedNames.size ||
-        suppliedNames.some((name: string) => !expectedNames.has(name))
-      ) {
-        throw new AppError(
-          400,
-          "VALIDATION_FAILED",
-          "Transfer files must contain the main media file and exactly the declared lyrics files",
-        );
-      }
-
-      const mainFile = files.find(
-        (file: { name: string }) => file.name === mainFileName,
-      );
-
-      if (
-        !mainFile ||
-        mainFile.size_bytes !== track.size_bytes ||
-        mainFile.sha256.toLowerCase() !== track.sha256.toLowerCase()
-      ) {
-        throw new AppError(
-          400,
-          "VALIDATION_FAILED",
-          "Main media file size or SHA-256 does not match track metadata",
-        );
-      }
-
+      
       const mainFileName =
         track.media_type === "video" ? "video.mp4" : `audio.${track.format}`;
 

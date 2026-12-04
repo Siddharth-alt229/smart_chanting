@@ -1,12 +1,11 @@
 // apps/cloud/src/worker.ts
-import type { Env } from "./config/env.ts";
 
 export { ApiObject } from "./objects/ApiObject.ts";
 export { DeviceHub } from "./objects/DeviceHub.ts";
 
 import { parseEnv, type Env } from "./config/env.ts";
 import { connectMongo } from "./config/db.ts";
-import { cleanupExpiredMediaTransfers } from "./services/mediaCleanup.ts";
+import { cleanupExpiredMediaTransfers } from "./mediaCleanup.ts";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {

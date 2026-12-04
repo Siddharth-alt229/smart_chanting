@@ -1,8 +1,8 @@
-import type { AppConfig } from "../config/env.ts";
-import { DeviceModel } from "../models/Device.ts";
-import { TrackModel } from "../models/Track.ts";
-import { TransferModel } from "../models/Transfer.ts";
-import { deleteRawAssets } from "./cloudinary.ts";
+import type { AppConfig } from "./config/env.ts";
+import { DeviceModel } from "./models/Device.ts";
+import { TrackModel } from "./models/Track.ts";
+import { TransferModel } from "./models/Transfer.ts";
+import { deleteRawAssets } from "./services/cloudinary.ts";
 
 export async function cleanupExpiredMediaTransfers(
   config: AppConfig,

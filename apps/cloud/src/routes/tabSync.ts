@@ -304,7 +304,7 @@ export function createTabSyncRouter(
                 deviceId,
                 actorUserId,
                 opId: operation.op_id,
-                type: "track.rename.ignored_deleted",
+                type: "track.rename",
                 targetId: String(track._id),
                 payload,
               }, session);
@@ -531,10 +531,11 @@ export function createTabSyncRouter(
 
     try {
       await session.withTransaction(async () => {
-        const currentTransfer = await TransferModel.findOne({
-          _id: transferId,
-          device_id: deviceId,
-        }).session(session).exec();
+      const currentTransfer = await TransferModel.findOne({
+        _id: transferId,
+        device_id: deviceId,
+        status: { $in: ["ready", "delivered"] },
+      }).session(session).exec();
 
         const currentTrack = await TrackModel.findOne({
           _id: transfer.track_id,
@@ -555,18 +556,18 @@ export function createTabSyncRouter(
           await currentTransfer.save({ session });
           await currentTrack.save({ session });
 
-          await writeWebSyncOp(
+          await writeTabOperation({
             deviceId,
-            String(req.auth!.user._id),
-            "transfer.delivered",
-            transferId,
-            {
+            actorUserId: String(req.auth!.user._id),
+            opId: crypto.randomUUID(),
+            type: "transfer.delivered",
+            targetId: transferId,
+            payload: {
               transfer_id: transferId,
               track_id: String(currentTrack._id),
               revision: currentTrack.revision,
             },
-            session,
-          );
+          }, session);
         }
       });
     } finally {
