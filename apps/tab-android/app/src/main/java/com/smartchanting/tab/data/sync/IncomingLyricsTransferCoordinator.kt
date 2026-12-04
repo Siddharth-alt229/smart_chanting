@@ -306,8 +306,6 @@ class IncomingLyricsTransferCoordinator(
                 // One failed transfer must not block the remaining transfers.
             }
         }
-
-        cleanupSupersededTransfers()
     }
 
     private suspend fun processTransfer(transferId: String) {
@@ -744,12 +742,14 @@ class IncomingLyricsTransferCoordinator(
         }
     }
 
-    private suspend fun cleanupSupersededTransfers() {
+    private suspend fun cleanupSupersededTransfers(
+        cloudTrackId: String
+    ) {
         val storage = storageManager.checkStorageAvailability()
 
         if (storage !is StorageAvailability.Available) return
 
-        for (transfer in dao.getSupersededIncomingLyricsTransfers()) {
+        for (transfer in dao.getSupersededIncomingLyricsTransfers(cloudTrackId)) {
             try {
                 resolveStagingFile(
                     storage.stagingRootDir,
@@ -758,7 +758,7 @@ class IncomingLyricsTransferCoordinator(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // Leave the record so a later recovery pass can retry cleanup.
+                // Leave the record so a later successful acknowledgement can retry.
                 continue
             }
 
@@ -804,7 +804,7 @@ class IncomingLyricsTransferCoordinator(
                     "incoming_lyrics/${transfer.transferId}"
                 ).deleteRecursively()
             }
-            cleanupSupersededTransfers()
+            cleanupSupersededTransfers(transfer.cloudTrackId)
         }
     }
 

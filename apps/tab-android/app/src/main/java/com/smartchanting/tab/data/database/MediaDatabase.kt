@@ -678,11 +678,13 @@ interface MediaDao {
         """
     SELECT * FROM incoming_lyrics_transfers
     WHERE state = 'SUPERSEDED'
+      AND cloud_track_id = :cloudTrackId
     ORDER BY created_at ASC
     """
     )
-    suspend fun getSupersededIncomingLyricsTransfers():
-            List<IncomingLyricsTransferEntity>
+    suspend fun getSupersededIncomingLyricsTransfers(
+        cloudTrackId: String
+    ): List<IncomingLyricsTransferEntity>
 
     @Query(
         """
