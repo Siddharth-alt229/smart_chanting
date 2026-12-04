@@ -22,6 +22,11 @@ sealed interface LauncherTileSpec {
         val statusLabel: String = "Coming soon"
     ) : LauncherTileSpec
 
+    data object FileManager : LauncherTileSpec {
+        override val id: String = "file_manager"
+        override val title: String = "File Manager"
+    }
+
     data object SystemSettings : LauncherTileSpec {
         override val id: String = "settings"
         override val title: String = "Settings"
@@ -79,11 +84,7 @@ object AppCatalog {
             title = "Sanctum",
             statusLabel = "Coming soon"
         ),
-        LauncherTileSpec.Placeholder(
-            id = "file_manager",
-            title = "File Manager",
-            statusLabel = "Coming soon"
-        )
+        LauncherTileSpec.FileManager
     )
 
     fun tilesForRole(role: String?): List<LauncherTileSpec> {
@@ -120,6 +121,15 @@ object AppCatalog {
                         appIcon = null,
                         isInstalled = true,
                         badgeText = spec.statusLabel
+                    )
+                }
+                LauncherTileSpec.FileManager -> {
+                    ResolvedLauncherTile(
+                        spec = spec,
+                        launchIntent = null,
+                        appIcon = null,
+                        isInstalled = true,
+                        badgeText = "Local Library"
                     )
                 }
                 LauncherTileSpec.SystemSettings -> {

@@ -44,3 +44,54 @@ export interface ServiceTokenPublicDTO {
   revoked_at: string | null;
   last_used_at: string | null;
 }
+
+export type MediaType = "audio" | "video";
+
+export type TrackState =
+  | "pending_transfer"
+  | "available"
+  | "missing"
+  | "pending_delete"
+  | "failed";
+
+export interface TrackDTO {
+  id: string;
+  tab_local_id: string | null;
+  media_type: MediaType;
+  title: string;
+  voice_aliases: string[];
+  format: "mp3" | "wav" | "mp4";
+  size_bytes: number;
+  duration_ms: number;
+  sha256: string;
+  lyrics: Array<{
+    lang: string;
+    filename: string;
+    sha256: string;
+  }>;
+  state: TrackState;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AlbumDTO {
+  id: string;
+  name: string;
+  description: string;
+  media_type: MediaType;
+  track_ids: string[];
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SyncOperationDTO {
+  seq: number;
+  op_id: string;
+  origin: "tab" | "web";
+  type: string;
+  target_id: string;
+  payload: Record<string, unknown>;
+  applied_at: string;
+}

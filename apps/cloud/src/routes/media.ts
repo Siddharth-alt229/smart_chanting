@@ -1,0 +1,904 @@
+import crypto from "node:crypto";
+import { Router } from "express";
+import mongoose, { Types } from "mongoose";
+import type { AppConfig } from "../config/env.ts";
+import { AppError, asyncHandler, assertObjectId } from "../middleware/errors.ts";
+import {
+  loadLiveDeviceAndMembership,
+  requireDeviceRole,
+} from "../middleware/requireRole.ts";
+import { DeviceModel } from "../models/Device.ts";
+import { TrackModel } from "../models/Track.ts";
+import { AlbumModel } from "../models/Album.ts";
+import { TransferModel } from "../models/Transfer.ts";
+import { SyncOpModel } from "../models/SyncOp.ts";
+import {
+  createRawUploadSignature,
+  verifyRawAsset,
+  deleteRawAssets,
+} from "../services/cloudinary.ts";
+import { recordSyncOperation } from "../services/mediaSync.ts";
+
+const MAX_TRACK_BYTES = 2 * 1024 ** 3;
+const MAX_PART_BYTES = 9 * 1024 ** 2;
+const MAX_STAGED_BYTES = 5 * 1024 ** 3;
+const TRANSFER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function validHash(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
+}
+
+function cleanTitle(value: unknown): string {
+  if (typeof value !== "string") {
+    throw new AppError(400, "VALIDATION_FAILED", "title must be a string");
+  }
+  const title = value.trim();
+  if (!title || title.length > 200) {
+    throw new AppError(400, "VALIDATION_FAILED", "title must contain 1–200 characters");
+  }
+  return title;
+}
+
+async function requireMember(deviceId: string, userId: string) {
+  return loadLiveDeviceAndMembership(deviceId, userId);
+}
+
+async function requireTrack(deviceId: string, trackId: string) {
+  assertObjectId(deviceId, "id");
+  assertObjectId(trackId, "trackId");
+  const track = await TrackModel.findOne({
+    _id: trackId,
+    device_id: deviceId,
+    deleted_at: null,
+  }).exec();
+  if (!track) throw new AppError(404, "NOT_FOUND", "Track not found");
+  return track;
+}
+
+async function writeWebSyncOp(
+  deviceId: string,
+  actorUserId: string,
+  type: string,
+  targetId: string,
+  payload: Record<string, unknown>,
+  session: mongoose.ClientSession,
+) {
+  const opId = crypto.randomUUID();
+  return recordSyncOperation({
+    deviceId,
+    actorUserId,
+    origin: "web",
+    opId,
+    type,
+    targetId,
+    payload,
+  }, session);
+}
+
+export function createMediaRouter(config: AppConfig): Router {
+  const router = Router();
+
+  // GET /devices/:id/tracks
+  router.get("/:id/tracks", asyncHandler(async (req, res) => {
+    const deviceId = String(req.params.id);
+    await requireMember(deviceId, String(req.auth!.user._id));
+
+    const tracks = await TrackModel.find({
+      device_id: deviceId,
+      deleted_at: null,
+    }).sort({ title: 1, _id: 1 }).lean().exec();
+
+    res.json({
+      tracks: tracks.map((track) => ({
+        id: String(track._id),
+        tab_local_id: track.tab_local_id,
+        media_type: track.media_type,
+        title: track.title,
+        voice_aliases: track.voice_aliases,
+        format: track.format,
+        size_bytes: track.size_bytes,
+        duration_ms: track.duration_ms,
+        sha256: track.sha256,
+        lyrics: track.lyrics,
+        state: track.state,
+        revision: track.revision,
+        created_at: track.created_at.toISOString(),
+        updated_at: track.updated_at.toISOString(),
+      })),
+    });
+  }));
+
+  // GET /devices/:id/albums
+  router.get("/:id/albums", asyncHandler(async (req, res) => {
+    const deviceId = String(req.params.id);
+    await requireMember(deviceId, String(req.auth!.user._id));
+
+    const albums = await AlbumModel.find({
+      device_id: deviceId,
+      deleted_at: null,
+    }).sort({ name: 1, _id: 1 }).lean().exec();
+
+    res.json({
+      albums: albums.map((album) => ({
+        id: String(album._id),
+        name: album.name,
+        description: album.description,
+        media_type: album.media_type,
+        track_ids: album.track_ids.map(String),
+        revision: album.revision,
+        created_at: album.created_at.toISOString(),
+        updated_at: album.updated_at.toISOString(),
+      })),
+    });
+  }));
+
+  // PATCH /devices/:id/tracks/:trackId
+  // Title rename and metadata edit share this route.
+  router.patch(
+    "/:id/tracks/:trackId",
+    requireDeviceRole("admin", "id"),
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      const trackId = String(req.params.trackId);
+      const actorUserId = String(req.auth!.user._id);
+      assertObjectId(deviceId, "id");
+      const track = await requireTrack(deviceId, trackId);
+
+      const allowed = new Set(["title", "voice_aliases"]);
+      for (const key of Object.keys(req.body ?? {})) {
+        if (!allowed.has(key)) {
+          throw new AppError(400, "VALIDATION_FAILED", `Unsupported track field: ${key}`);
+        }
+      }
+
+      const updates: Record<string, unknown> = {};
+      if (Object.hasOwn(req.body ?? {}, "title")) {
+        updates.title = cleanTitle(req.body.title);
+      }
+      if (Object.hasOwn(req.body ?? {}, "voice_aliases")) {
+        const aliases = req.body.voice_aliases;
+        if (
+          !Array.isArray(aliases) ||
+          aliases.length > 20 ||
+          aliases.some((item: unknown) =>
+            typeof item !== "string" || !item.trim() || item.length > 100
+          )
+        ) {
+          throw new AppError(400, "VALIDATION_FAILED", "Invalid voice_aliases");
+        }
+        updates.voice_aliases = aliases.map((item: string) => item.trim());
+      }
+      if (Object.keys(updates).length === 0) {
+        throw new AppError(400, "VALIDATION_FAILED", "No editable fields supplied");
+      }
+
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const current = await TrackModel.findOne({
+            _id: track._id,
+            device_id: deviceId,
+            deleted_at: null,
+          }).session(session).exec();
+
+          if (!current) throw new AppError(404, "NOT_FOUND", "Track not found");
+
+          Object.assign(current, updates);
+          current.revision += 1;
+          await current.save({ session });
+
+          await writeWebSyncOp(
+            deviceId,
+            actorUserId,
+            "track.update",
+            String(current._id),
+            { ...updates, revision: current.revision },
+            session,
+          );
+        });
+
+        const updated = await TrackModel.findById(track._id).exec();
+        res.json({
+          id: String(updated!._id),
+          title: updated!.title,
+          voice_aliases: updated!.voice_aliases,
+          revision: updated!.revision,
+          updated_at: updated!.updated_at.toISOString(),
+        });
+      } finally {
+        await session.endSession();
+      }
+    }),
+  );
+
+  // DELETE /devices/:id/tracks/:trackId
+  router.delete(
+    "/:id/tracks/:trackId",
+    requireDeviceRole("admin", "id"),
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      const trackId = String(req.params.trackId);
+      const actorUserId = String(req.auth!.user._id);
+      const track = await requireTrack(deviceId, trackId);
+      const now = new Date();
+
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          track.deleted_at = now;
+          track.state = "pending_delete";
+          track.revision += 1;
+          await track.save({ session });
+
+          await AlbumModel.updateMany(
+            { device_id: deviceId, deleted_at: null },
+            { $pull: { track_ids: track._id }, $inc: { revision: 1 } },
+            { session },
+          ).exec();
+
+          await writeWebSyncOp(
+            deviceId,
+            actorUserId,
+            "track.delete",
+            trackId,
+            { deleted_at: now.toISOString(), revision: track.revision },
+            session,
+          );
+        });
+      } finally {
+        await session.endSession();
+      }
+
+      res.json({ id: trackId, deleted: true });
+    }),
+  );
+
+  // POST /devices/:id/albums
+  router.post(
+    "/:id/albums",
+    requireDeviceRole("admin", "id"),
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      const actorUserId = String(req.auth!.user._id);
+      const name = cleanTitle(req.body?.name);
+      const description = typeof req.body?.description === "string"
+        ? req.body.description.trim()
+        : "";
+      const mediaType = req.body?.media_type;
+      const trackIds = req.body?.track_ids ?? [];
+
+      if (mediaType !== "audio" && mediaType !== "video") {
+        throw new AppError(400, "VALIDATION_FAILED", "media_type must be audio or video");
+      }
+      if (
+        !Array.isArray(trackIds) ||
+        trackIds.length > 1000 ||
+        trackIds.some((id: unknown) => typeof id !== "string" || !Types.ObjectId.isValid(id))
+      ) {
+        throw new AppError(400, "VALIDATION_FAILED", "Invalid track_ids");
+      }
+
+      const uniqueIds = [...new Set(trackIds as string[])];
+      const tracks = uniqueIds.length
+        ? await TrackModel.find({
+            _id: { $in: uniqueIds },
+            device_id: deviceId,
+            media_type: mediaType,
+            deleted_at: null,
+          }).exec()
+        : [];
+
+      if (tracks.length !== uniqueIds.length) {
+        throw new AppError(400, "VALIDATION_FAILED", "All album tracks must exist on this device and match its media_type");
+      }
+
+      const album = await AlbumModel.create({
+        device_id: new Types.ObjectId(deviceId),
+        name,
+        description,
+        media_type: mediaType,
+        track_ids: uniqueIds.map((id) => new Types.ObjectId(id)),
+        revision: 1,
+        created_by: new Types.ObjectId(actorUserId),
+        deleted_at: null,
+      });
+
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          await writeWebSyncOp(
+            deviceId,
+            actorUserId,
+            "album.create",
+            String(album._id),
+            {
+              name: album.name,
+              description: album.description,
+              media_type: album.media_type,
+              track_ids: album.track_ids.map(String),
+              revision: album.revision,
+            },
+            session,
+          );
+        });
+      } finally {
+        await session.endSession();
+      }
+
+      res.status(201).json({
+        id: String(album._id),
+        name: album.name,
+        description: album.description,
+        media_type: album.media_type,
+        track_ids: album.track_ids.map(String),
+        revision: album.revision,
+      });
+    }),
+  );
+
+  // PATCH /devices/:id/albums/:albumId
+  router.patch(
+    "/:id/albums/:albumId",
+    requireDeviceRole("admin", "id"),
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      const albumId = String(req.params.albumId);
+      const actorUserId = String(req.auth!.user._id);
+      assertObjectId(deviceId, "id");
+      assertObjectId(albumId, "albumId");
+
+      const album = await AlbumModel.findOne({
+        _id: albumId,
+        device_id: deviceId,
+        deleted_at: null,
+      }).exec();
+      if (!album) throw new AppError(404, "NOT_FOUND", "Album not found");
+
+      const allowed = new Set(["name", "description", "track_ids"]);
+      for (const key of Object.keys(req.body ?? {})) {
+        if (!allowed.has(key)) {
+          throw new AppError(400, "VALIDATION_FAILED", `Unsupported album field: ${key}`);
+        }
+      }
+
+      const payload: Record<string, unknown> = {};
+      if (Object.hasOwn(req.body ?? {}, "name")) {
+        album.name = cleanTitle(req.body.name);
+        payload.name = album.name;
+      }
+      if (Object.hasOwn(req.body ?? {}, "description")) {
+        if (typeof req.body.description !== "string" || req.body.description.length > 1000) {
+          throw new AppError(400, "VALIDATION_FAILED", "Invalid description");
+        }
+        album.description = req.body.description.trim();
+        payload.description = album.description;
+      }
+      if (Object.hasOwn(req.body ?? {}, "track_ids")) {
+        const ids = req.body.track_ids;
+        if (
+          !Array.isArray(ids) ||
+          ids.length > 1000 ||
+          ids.some((id: unknown) => typeof id !== "string" || !Types.ObjectId.isValid(id))
+        ) {
+          throw new AppError(400, "VALIDATION_FAILED", "Invalid track_ids");
+        }
+        const uniqueIds = [...new Set(ids as string[])];
+        const count = await TrackModel.countDocuments({
+          _id: { $in: uniqueIds },
+          device_id: deviceId,
+          media_type: album.media_type,
+          deleted_at: null,
+        }).exec();
+        if (count !== uniqueIds.length) {
+          throw new AppError(400, "VALIDATION_FAILED", "Album tracks must belong to this device and media_type");
+        }
+        album.track_ids = uniqueIds.map((id) => new Types.ObjectId(id));
+        payload.track_ids = uniqueIds;
+      }
+
+      if (Object.keys(payload).length === 0) {
+        throw new AppError(400, "VALIDATION_FAILED", "No editable fields supplied");
+      }
+
+      album.revision += 1;
+      await album.save();
+
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          await writeWebSyncOp(
+            deviceId,
+            actorUserId,
+            "album.update",
+            albumId,
+            { ...payload, revision: album.revision },
+            session,
+          );
+        });
+      } finally {
+        await session.endSession();
+      }
+
+      res.json({
+        id: albumId,
+        name: album.name,
+        description: album.description,
+        media_type: album.media_type,
+        track_ids: album.track_ids.map(String),
+        revision: album.revision,
+      });
+    }),
+  );
+
+  // DELETE /devices/:id/albums/:albumId
+  router.delete(
+    "/:id/albums/:albumId",
+    requireDeviceRole("admin", "id"),
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      const albumId = String(req.params.albumId);
+      const actorUserId = String(req.auth!.user._id);
+      assertObjectId(albumId, "albumId");
+
+      const album = await AlbumModel.findOne({
+        _id: albumId,
+        device_id: deviceId,
+        deleted_at: null,
+      }).exec();
+      if (!album) throw new AppError(404, "NOT_FOUND", "Album not found");
+
+      const now = new Date();
+      album.deleted_at = now;
+      album.revision += 1;
+      await album.save();
+
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          await writeWebSyncOp(
+            deviceId,
+            actorUserId,
+            "album.delete",
+            albumId,
+            { deleted_at: now.toISOString(), revision: album.revision },
+            session,
+          );
+        });
+      } finally {
+        await session.endSession();
+      }
+
+      res.json({ id: albumId, deleted: true });
+    }),
+  );
+
+  // POST /devices/:id/transfers
+  // Creates the cloud track registry entry and a seven-day upload transfer.
+  router.post(
+    "/:id/transfers",
+    requireDeviceRole("admin", "id"),
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      const actorUserId = String(req.auth!.user._id);
+      const input = req.body ?? {};
+      const track = input.track;
+      const files = input.files;
+
+      if (!track || typeof track !== "object" || Array.isArray(track)) {
+        throw new AppError(400, "VALIDATION_FAILED", "track is required");
+      }
+      if (!Array.isArray(files) || files.length < 1 || files.length > 4) {
+        throw new AppError(400, "VALIDATION_FAILED", "files must contain 1–4 file entries");
+      }
+      if (
+        track.media_type !== "audio" && track.media_type !== "video"
+      ) {
+        throw new AppError(400, "VALIDATION_FAILED", "Invalid media_type");
+      }
+      if (
+        (track.media_type === "audio" && !["mp3", "wav"].includes(track.format)) ||
+        (track.media_type === "video" && track.format !== "mp4")
+      ) {
+        throw new AppError(400, "VALIDATION_FAILED", "Format does not match media_type");
+      }
+      if (
+        !Number.isInteger(track.size_bytes) ||
+        track.size_bytes < 1 ||
+        track.size_bytes > MAX_TRACK_BYTES ||
+        !Number.isInteger(track.duration_ms) ||
+        track.duration_ms < 0 ||
+        !validHash(track.sha256)
+      ) {
+        throw new AppError(400, "VALIDATION_FAILED", "Invalid track size, duration or SHA-256");
+      }
+      if (track.tab_local_id != null && !isUuid(track.tab_local_id)) {
+        throw new AppError(400, "VALIDATION_FAILED", "tab_local_id must be a UUID");
+      }
+
+      const fileTotal = files.reduce((sum: number, file: any) => {
+        if (
+          !file ||
+          typeof file.name !== "string" ||
+          !Number.isInteger(file.size_bytes) ||
+          file.size_bytes < 1 ||
+          !validHash(file.sha256) ||
+          !Number.isInteger(file.part_count) ||
+          file.part_count < 1 ||
+          file.part_count > 300
+        ) {
+          throw new AppError(400, "VALIDATION_FAILED", "Invalid transfer file descriptor");
+        }
+        return sum + file.size_bytes;
+      }, 0);
+
+      if (fileTotal > MAX_STAGED_BYTES) {
+        throw new AppError(413, "INSUFFICIENT_STORAGE", "Transfer exceeds the 5 GiB staging limit");
+      }
+
+      const staged = await TransferModel.aggregate([
+        { $match: { status: { $in: ["uploading", "ready"] }, expires_at: { $gt: new Date() } } },
+        { $group: { _id: null, total: { $sum: "$size_bytes" } } },
+      ]).exec();
+      if ((staged[0]?.total ?? 0) + fileTotal > MAX_STAGED_BYTES) {
+        throw new AppError(413, "INSUFFICIENT_STORAGE", "Cloud staging capacity is full");
+      }
+
+      const lyrics = track.lyrics ?? [];
+      if (
+        !Array.isArray(lyrics) ||
+        lyrics.length > 3 ||
+        lyrics.some((item: any) =>
+          !item ||
+          typeof item.lang !== "string" ||
+          !/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(item.lang) ||
+          typeof item.filename !== "string" ||
+          !validHash(item.sha256)
+        )
+      ) {
+        throw new AppError(400, "VALIDATION_FAILED", "Invalid lyrics metadata");
+      }
+
+      const mainFileName =
+        track.media_type === "video" ? "video.mp4" : `audio.${track.format}`;
+
+      const expectedNames = new Set([
+        mainFileName,
+        ...lyrics.map((item: { filename: string }) => item.filename),
+      ]);
+
+      const suppliedNames = files.map((file: { name: string }) => file.name);
+
+      if (
+        new Set(suppliedNames).size !== suppliedNames.length ||
+        suppliedNames.length !== expectedNames.size ||
+        suppliedNames.some((name: string) => !expectedNames.has(name))
+      ) {
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "Transfer files must contain the main media file and exactly the declared lyrics files",
+        );
+      }
+
+      const mainFile = files.find(
+        (file: { name: string }) => file.name === mainFileName,
+      );
+
+      if (
+        !mainFile ||
+        mainFile.size_bytes !== track.size_bytes ||
+        mainFile.sha256.toLowerCase() !== track.sha256.toLowerCase()
+      ) {
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "Main media file size or SHA-256 does not match track metadata",
+        );
+      }
+
+      const mainFileName =
+        track.media_type === "video" ? "video.mp4" : `audio.${track.format}`;
+
+      const expectedNames = new Set([
+        mainFileName,
+        ...lyrics.map((item: { filename: string }) => item.filename),
+      ]);
+
+      const suppliedNames = files.map((file: { name: string }) => file.name);
+
+      if (
+        new Set(suppliedNames).size !== suppliedNames.length ||
+        suppliedNames.length !== expectedNames.size ||
+        suppliedNames.some((name: string) => !expectedNames.has(name))
+      ) {
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "Transfer files must contain the main media file and exactly the declared lyrics files",
+        );
+      }
+
+      const mainFile = files.find(
+        (file: { name: string }) => file.name === mainFileName,
+      );
+
+      if (
+        !mainFile ||
+        mainFile.size_bytes !== track.size_bytes ||
+        mainFile.sha256.toLowerCase() !== track.sha256.toLowerCase()
+      ) {
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "Main media file size or SHA-256 does not match track metadata",
+        );
+      }
+
+      const session = await mongoose.startSession();
+      let trackDoc!: Awaited<ReturnType<typeof TrackModel.create>>[number];
+      let transfer!: Awaited<ReturnType<typeof TransferModel.create>>[number];
+
+      try {
+        await session.withTransaction(async () => {
+          const [createdTrack] = await TrackModel.create(
+            [{
+              device_id: new Types.ObjectId(deviceId),
+              tab_local_id: track.tab_local_id ?? null,
+              media_type: track.media_type,
+              title: cleanTitle(track.title),
+              voice_aliases: Array.isArray(track.voice_aliases)
+                ? track.voice_aliases
+                : [],
+              format: track.format,
+              size_bytes: track.size_bytes,
+              duration_ms: track.duration_ms,
+              sha256: track.sha256.toLowerCase(),
+              lyrics,
+              state: "pending_transfer",
+              revision: 1,
+              created_by: new Types.ObjectId(actorUserId),
+              deleted_at: null,
+            }],
+            { session },
+          );
+
+          const [createdTransfer] = await TransferModel.create(
+            [{
+              device_id: new Types.ObjectId(deviceId),
+              track_id: createdTrack._id,
+              files: files.map((file: any) => ({
+                name: file.name,
+                size_bytes: file.size_bytes,
+                sha256: file.sha256.toLowerCase(),
+                parts: [],
+              })),
+              size_bytes: fileTotal,
+              status: "uploading",
+              expires_at: new Date(Date.now() + TRANSFER_TTL_MS),
+              created_by: new Types.ObjectId(actorUserId),
+              acknowledged_at: null,
+            }],
+            { session },
+          );
+
+          await writeWebSyncOp(
+            deviceId,
+            actorUserId,
+            "track.create",
+            String(createdTrack._id),
+            {
+              tab_local_id: createdTrack.tab_local_id,
+              media_type: createdTrack.media_type,
+              title: createdTrack.title,
+              format: createdTrack.format,
+              size_bytes: createdTrack.size_bytes,
+              duration_ms: createdTrack.duration_ms,
+              sha256: createdTrack.sha256,
+              lyrics: createdTrack.lyrics,
+              state: "pending_transfer",
+              transfer_id: String(createdTransfer._id),
+            },
+            session,
+          );
+
+          trackDoc = createdTrack;
+          transfer = createdTransfer;
+        });
+      } finally {
+        await session.endSession();
+      }
+      res.status(201).json({
+        track_id: String(trackDoc._id),
+        transfer_id: String(transfer._id),
+        expires_at: transfer.expires_at.toISOString(),
+      });
+    }),
+  );
+
+  // POST /devices/:id/transfers/:tid/parts
+  // Issues one Cloudinary upload signature per declared part.
+  router.post(
+    "/:id/transfers/:tid/parts",
+    requireDeviceRole("admin", "id"),
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      const transferId = String(req.params.tid);
+      assertObjectId(transferId, "tid");
+
+      const transfer = await TransferModel.findOne({
+        _id: transferId,
+        device_id: deviceId,
+        status: "uploading",
+        expires_at: { $gt: new Date() },
+      }).exec();
+      if (!transfer) throw new AppError(404, "NOT_FOUND", "Active transfer not found");
+
+      const parts = req.body?.parts;
+      if (!Array.isArray(parts) || parts.length < 1 || parts.length > 300) {
+        throw new AppError(400, "VALIDATION_FAILED", "parts must contain 1–300 entries");
+      }
+
+      const output = [];
+      for (const part of parts) {
+        if (
+          !part ||
+          typeof part.file_name !== "string" ||
+          !Number.isInteger(part.n) ||
+          part.n < 0 ||
+          !Number.isInteger(part.size_bytes) ||
+          part.size_bytes < 1 ||
+          part.size_bytes > MAX_PART_BYTES ||
+          !validHash(part.sha256)
+        ) {
+          throw new AppError(400, "VALIDATION_FAILED", "Invalid part descriptor");
+        }
+
+        const file = transfer.files.find((entry) => entry.name === part.file_name);
+        if (!file || part.n >= 300) {
+          throw new AppError(400, "VALIDATION_FAILED", "Unknown file or part number");
+        }
+
+        const publicId = [
+          "smart-chanting",
+          deviceId,
+          transferId,
+          `${encodeURIComponent(file.name)}_${part.n}.bin`,
+        ].join("/");
+
+        const signature = createRawUploadSignature(config, publicId);
+        const existing = file.parts.find((entry) => entry.n === part.n);
+        const storedPart = {
+          n: part.n,
+          public_id: publicId,
+          size_bytes: part.size_bytes,
+          sha256: part.sha256.toLowerCase(),
+        };
+
+        if (existing) {
+          if (
+            existing.public_id !== publicId ||
+            existing.size_bytes !== storedPart.size_bytes ||
+            existing.sha256 !== storedPart.sha256
+          ) {
+            throw new AppError(409, "VALIDATION_FAILED", "Part was already registered with different metadata");
+          }
+        } else {
+          file.parts.push(storedPart);
+        }
+
+        output.push({
+          file_name: file.name,
+          n: part.n,
+          ...signature,
+        });
+      }
+
+      await transfer.save();
+
+      res.json({ uploads: output });
+    }),
+  );
+
+  // POST /devices/:id/transfers/:tid/complete
+  router.post(
+    "/:id/transfers/:tid/complete",
+    requireDeviceRole("admin", "id"),
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      const transferId = String(req.params.tid);
+      assertObjectId(transferId, "tid");
+
+      const transfer = await TransferModel.findOne({
+        _id: transferId,
+        device_id: deviceId,
+        status: "uploading",
+        expires_at: { $gt: new Date() },
+      }).exec();
+      if (!transfer) throw new AppError(404, "NOT_FOUND", "Active transfer not found");
+
+      for (const file of transfer.files) {
+        const ordered = [...file.parts].sort((a, b) => a.n - b.n);
+        if (
+          ordered.length === 0 ||
+          ordered.some((part, index) => part.n !== index) ||
+          ordered.reduce((sum, part) => sum + part.size_bytes, 0) !== file.size_bytes
+        ) {
+          throw new AppError(400, "VALIDATION_FAILED", "Transfer parts are incomplete or have an incorrect total size", {
+            file: file.name,
+          });
+        }
+
+        for (const part of ordered) {
+          await verifyRawAsset(config, part.public_id, part.size_bytes);
+        }
+      }
+
+      const session = await mongoose.startSession();
+
+      try {
+        await session.withTransaction(async () => {
+          const current = await TransferModel.findOne({
+            _id: transferId,
+            device_id: deviceId,
+            status: "uploading",
+          }).session(session).exec();
+
+          if (!current) {
+            throw new AppError(409, "VALIDATION_FAILED", "Transfer state changed during completion");
+          }
+
+          current.status = "ready";
+          await current.save({ session });
+
+          await writeWebSyncOp(
+            deviceId,
+            String(req.auth!.user._id),
+            "transfer.ready",
+            transferId,
+            {
+              transfer_id: transferId,
+              track_id: String(current.track_id),
+            },
+            session,
+          );
+        });
+      } finally {
+        await session.endSession();
+      }
+
+      res.json({
+        transfer_id: transferId,
+        status: "ready",
+        part_count: transfer.files.reduce((sum, file) => sum + file.parts.length, 0),
+      });
+    }),
+  );
+
+  // DELETE /devices/:id/transfers/:tid
+  router.delete(
+    "/:id/transfers/:tid",
+    requireDeviceRole("admin", "id"),
+    asyncHandler(async (req, res) => {
+      const transfer = await TransferModel.findOne({
+        _id: req.params.tid,
+        device_id: req.params.id,
+        status: { $in: ["uploading", "ready"] },
+      }).exec();
+      if (!transfer) throw new AppError(404, "NOT_FOUND", "Transfer not found");
+
+      const ids = transfer.files.flatMap((file) => file.parts.map((part) => part.public_id));
+      await deleteRawAssets(config, ids);
+      transfer.status = "aborted";
+      await transfer.save();
+
+      res.json({ transfer_id: String(transfer._id), status: "aborted" });
+    }),
+  );
+
+  return router;
+}

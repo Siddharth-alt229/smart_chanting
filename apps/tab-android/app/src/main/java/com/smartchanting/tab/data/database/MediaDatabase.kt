@@ -1,0 +1,286 @@
+package com.smartchanting.tab.data.database
+
+import android.content.Context
+import androidx.room.ColumnInfo
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.flow.Flow
+
+@Entity(
+    tableName = "tracks",
+    indices = [
+        Index(value = ["device_id"]),
+        Index(value = ["media_type"]),
+        Index(value = ["sha256"])
+    ]
+)
+data class TrackEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "_id") val id: String,
+    @ColumnInfo(name = "device_id") val deviceId: String,
+    @ColumnInfo(name = "media_type") val mediaType: String, // "audio" | "video"
+    @ColumnInfo(name = "title") val title: String,
+    @ColumnInfo(name = "voice_aliases_json") val voiceAliasesJson: String, // JSON array of String
+    @ColumnInfo(name = "format") val format: String, // "mp3" | "wav" | "mp4"
+    @ColumnInfo(name = "size_bytes") val sizeBytes: Long,
+    @ColumnInfo(name = "duration_ms") val durationMs: Long,
+    @ColumnInfo(name = "sha256") val sha256: String,
+    @ColumnInfo(name = "state") val state: String, // pending_transfer | available | missing | pending_delete | failed
+    @ColumnInfo(name = "revision") val revision: Long,
+    @ColumnInfo(name = "created_by") val createdBy: String,
+    @ColumnInfo(name = "deleted_at") val deletedAt: String?,
+    @ColumnInfo(name = "created_at") val createdAt: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: String,
+    // Local operational metadata (never conflated with cloud state)
+    @ColumnInfo(name = "local_file_path") val localFilePath: String?,
+    @ColumnInfo(name = "local_state") val localState: String, // not_downloaded | importing | available | missing | verification_failed | pending_delete
+    @ColumnInfo(name = "verified_sha256") val verifiedSha256: String?,
+    @ColumnInfo(name = "verified_size_bytes") val verifiedSizeBytes: Long?,
+    @ColumnInfo(name = "local_imported_at") val localImportedAt: String?,
+    @ColumnInfo(name = "last_verified_at") val lastVerifiedAt: String?,
+    @ColumnInfo(name = "last_error") val lastError: String? = null
+)
+
+@Entity(
+    tableName = "albums",
+    indices = [
+        Index(value = ["device_id"]),
+        Index(value = ["media_type"])
+    ]
+)
+data class AlbumEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "_id") val id: String,
+    @ColumnInfo(name = "device_id") val deviceId: String,
+    @ColumnInfo(name = "name") val name: String,
+    @ColumnInfo(name = "description") val description: String,
+    @ColumnInfo(name = "media_type") val mediaType: String, // "audio" | "video"
+    @ColumnInfo(name = "revision") val revision: Long,
+    @ColumnInfo(name = "created_by") val createdBy: String,
+    @ColumnInfo(name = "deleted_at") val deletedAt: String?,
+    @ColumnInfo(name = "created_at") val createdAt: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: String
+)
+
+@Entity(
+    tableName = "album_tracks",
+    primaryKeys = ["album_id", "track_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = AlbumEntity::class,
+            parentColumns = ["_id"],
+            childColumns = ["album_id"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["_id"],
+            childColumns = ["track_id"],
+            onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [
+        Index(value = ["album_id", "position"], unique = true),
+        Index(value = ["track_id"])
+    ]
+)
+data class AlbumTrackEntity(
+    @ColumnInfo(name = "album_id") val albumId: String,
+    @ColumnInfo(name = "track_id") val trackId: String,
+    @ColumnInfo(name = "position") val position: Int
+)
+
+@Entity(
+    tableName = "lyrics",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["_id"],
+            childColumns = ["track_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["track_id"]),
+        Index(value = ["track_id", "lang"], unique = true)
+    ]
+)
+data class LyricsEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "id") val id: String,
+    @ColumnInfo(name = "track_id") val trackId: String,
+    @ColumnInfo(name = "lang") val lang: String,
+    @ColumnInfo(name = "filename") val filename: String,
+    @ColumnInfo(name = "sha256") val sha256: String,
+    @ColumnInfo(name = "local_file_path") val localFilePath: String,
+    @ColumnInfo(name = "created_at") val createdAt: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: String
+)
+
+@Entity(tableName = "sync_state")
+data class SyncStateEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "id") val id: String = "default",
+    @ColumnInfo(name = "last_committed_sync_seq") val lastCommittedSyncSeq: Long = 0L,
+    @ColumnInfo(name = "updated_at") val updatedAt: String = ""
+)
+
+@Entity(
+    tableName = "sync_operations",
+    indices = [
+        Index(value = ["status"]),
+        Index(value = ["created_at"])
+    ]
+)
+data class SyncOperationEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "op_id") val opId: String,
+    @ColumnInfo(name = "op_type") val opType: String, // TRACK_IMPORT | TRACK_DELETE | LYRICS_UPSERT | ALBUM_UPSERT | ALBUM_DELETE
+    @ColumnInfo(name = "entity_type") val entityType: String, // track | album | lyrics
+    @ColumnInfo(name = "entity_id") val entityId: String,
+    @ColumnInfo(name = "payload_json") val payloadJson: String,
+    @ColumnInfo(name = "status") val status: String = "PENDING", // PENDING | CONFIRMED
+    @ColumnInfo(name = "created_at") val createdAt: String
+)
+
+@Dao
+interface MediaDao {
+
+    @Query("SELECT * FROM tracks WHERE deleted_at IS NULL ORDER BY created_at DESC")
+    fun observeActiveTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE deleted_at IS NULL AND media_type = :mediaType ORDER BY created_at DESC")
+    fun observeActiveTracksByType(mediaType: String): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE _id = :trackId LIMIT 1")
+    suspend fun getTrackById(trackId: String): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE sha256 = :sha256 AND deleted_at IS NULL")
+    suspend fun findActiveTracksBySha256(sha256: String): List<TrackEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrack(track: TrackEntity)
+
+    @Update
+    suspend fun updateTrack(track: TrackEntity)
+
+    @Query("SELECT * FROM albums WHERE deleted_at IS NULL ORDER BY name ASC")
+    fun observeActiveAlbums(): Flow<List<AlbumEntity>>
+
+    @Query("SELECT * FROM albums WHERE deleted_at IS NULL AND media_type = :mediaType ORDER BY name ASC")
+    fun observeActiveAlbumsByType(mediaType: String): Flow<List<AlbumEntity>>
+
+    @Query("SELECT * FROM albums WHERE _id = :albumId LIMIT 1")
+    suspend fun getAlbumById(albumId: String): AlbumEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAlbum(album: AlbumEntity)
+
+    @Query("SELECT * FROM album_tracks WHERE album_id = :albumId ORDER BY position ASC")
+    suspend fun getAlbumTracksOrdered(albumId: String): List<AlbumTrackEntity>
+
+    @Query("SELECT * FROM album_tracks WHERE album_id = :albumId ORDER BY position ASC")
+    fun observeAlbumTracksOrdered(albumId: String): Flow<List<AlbumTrackEntity>>
+
+    @Query("SELECT COALESCE(MAX(position), -1) FROM album_tracks WHERE album_id = :albumId")
+    suspend fun maxPositionInAlbum(albumId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAlbumTrackIgnoreConflict(item: AlbumTrackEntity): Long
+
+    @Query("DELETE FROM album_tracks WHERE album_id = :albumId AND track_id = :trackId")
+    suspend fun removeTrackFromAlbum(albumId: String, trackId: String)
+
+    @Query("DELETE FROM album_tracks WHERE album_id = :albumId")
+    suspend fun clearAlbumTracks(albumId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllAlbumTracks(items: List<AlbumTrackEntity>)
+
+    @Transaction
+    suspend fun replaceAlbumOrder(albumId: String, orderedTrackIds: List<String>) {
+        clearAlbumTracks(albumId)
+        val rows = orderedTrackIds.distinct().mapIndexed { index, trackId ->
+            AlbumTrackEntity(albumId = albumId, trackId = trackId, position = index)
+        }
+        insertAllAlbumTracks(rows)
+    }
+
+    @Query("SELECT * FROM lyrics WHERE track_id = :trackId ORDER BY lang ASC")
+    suspend fun getLyricsForTrack(trackId: String): List<LyricsEntity>
+
+    @Query("SELECT * FROM lyrics WHERE track_id = :trackId AND lang = :lang LIMIT 1")
+    suspend fun getLyricsForTrackAndLang(trackId: String, lang: String): LyricsEntity?
+
+    @Query("SELECT COUNT(*) FROM lyrics WHERE track_id = :trackId")
+    suspend fun countLyricsForTrack(trackId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLyrics(entry: LyricsEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSyncOperationIgnoreDuplicate(op: SyncOperationEntity): Long
+
+    @Query("SELECT * FROM sync_operations WHERE status = 'PENDING' ORDER BY created_at ASC")
+    suspend fun getPendingSyncOperations(): List<SyncOperationEntity>
+
+    @Query("UPDATE sync_operations SET status = 'CONFIRMED' WHERE op_id = :opId")
+    suspend fun markSyncOperationConfirmed(opId: String)
+
+    @Query("SELECT * FROM sync_state WHERE id = 'default' LIMIT 1")
+    suspend fun getSyncState(): SyncStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncState(state: SyncStateEntity)
+}
+
+@Database(
+    entities = [
+        TrackEntity::class,
+        AlbumEntity::class,
+        AlbumTrackEntity::class,
+        LyricsEntity::class,
+        SyncStateEntity::class,
+        SyncOperationEntity::class
+    ],
+    version = 1,
+    exportSchema = true
+)
+abstract class MediaDatabase : RoomDatabase() {
+    abstract fun mediaDao(): MediaDao
+
+    companion object {
+        const val DATABASE_NAME = "smart_chanting_media.db"
+
+        fun build(context: Context): MediaDatabase {
+            return Room.databaseBuilder(
+                context.applicationContext,
+                MediaDatabase::class.java,
+                DATABASE_NAME
+            )
+                .addMigrations(*ALL_MIGRATIONS)
+                .build()
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            object : Migration(1, 2) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    // Future schema migrations live here; never drop data on upgrade.
+                }
+            }
+        )
+    }
+}

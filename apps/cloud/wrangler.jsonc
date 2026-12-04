@@ -33,5 +33,8 @@
   "vars": {
     "SCRYPT_N": "16384",
     "COOKIE_SECURE": "true"
+  },
+  "triggers": {
+    "crons": ["0 * * * *"]
   }
 }

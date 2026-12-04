@@ -10,6 +10,10 @@ export interface Env {
   SERVICE_TOKEN_PEPPER: string;
   SCRYPT_N?: string;
   COOKIE_SECURE?: string;
+  CLOUDINARY_CLOUD_NAME: string;
+  CLOUDINARY_API_KEY: string;
+  CLOUDINARY_API_SECRET: string;
+
 }
 
 export interface AppConfig {
@@ -21,6 +25,9 @@ export interface AppConfig {
   serviceTokenPepper: string;
   scryptN: number;
   cookieSecure: boolean;
+  cloudinaryCloudName: string;
+  cloudinaryApiKey: string;
+  cloudinaryApiSecret: string;
 }
 
 function requireSecret(name: string, val: unknown, minLen = 16): string {
@@ -62,6 +69,22 @@ export function parseEnv(env: Env): AppConfig {
     throw new Error("SCRYPT_N must be a power of two between 16384 and 1048576");
   }
 
+  const cloudinaryCloudName = requireSecret(
+    "CLOUDINARY_CLOUD_NAME",
+    env.CLOUDINARY_CLOUD_NAME,
+    1,
+  );
+  const cloudinaryApiKey = requireSecret(
+    "CLOUDINARY_API_KEY",
+    env.CLOUDINARY_API_KEY,
+    1,
+  );
+  const cloudinaryApiSecret = requireSecret(
+    "CLOUDINARY_API_SECRET",
+    env.CLOUDINARY_API_SECRET,
+    1,
+  );
+
   return {
     mongodbUri: env.MONGODB_URI.trim(),
     jwtAccessSecret,
@@ -70,6 +93,9 @@ export function parseEnv(env: Env): AppConfig {
     fingerprintHmacKey,
     serviceTokenPepper,
     scryptN,
+    cloudinaryCloudName,
+    cloudinaryApiKey,
+    cloudinaryApiSecret,
     cookieSecure: (env.COOKIE_SECURE ?? "true") !== "false",
   };
 }

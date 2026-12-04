@@ -1,15 +1,15 @@
 ﻿import type { ApiErrorPayload, ErrorCode } from "@smart-chanting/contracts/errors";
 
-export type ErrorContext = "login" | "register" | "profile" | "logout" | "default";
+export type ErrorContext = "login" | "register" | "profile" | "logout" | "tablet_volume" | "default";
 
 export class ApiError extends Error {
   public readonly status: number;
-  public readonly code: ErrorCode | "NETWORK_ERROR" | "UNKNOWN_ERROR";
+  public readonly code: ErrorCode | "DUPLICATE_COMMAND_ID" | "NETWORK_ERROR" | "UNKNOWN_ERROR";
   public readonly details: Record<string, unknown>;
 
   constructor(
     status: number,
-    code: ErrorCode | "NETWORK_ERROR" | "UNKNOWN_ERROR",
+    code: ErrorCode | "DUPLICATE_COMMAND_ID" | "NETWORK_ERROR" | "UNKNOWN_ERROR",
     message: string,
     details: Record<string, unknown> = {},
   ) {
@@ -35,9 +35,10 @@ export function toApiError(
   fallbackMessage = "Something went wrong. Please try again.",
 ): ApiError {
   if (isApiErrorPayload(body)) {
+    const rawCode = body.error.code as string;
     return new ApiError(
       status,
-      body.error.code,
+      rawCode as ErrorCode | "DUPLICATE_COMMAND_ID" | "NETWORK_ERROR" | "UNKNOWN_ERROR",
       body.error.message || fallbackMessage,
       body.error.details && typeof body.error.details === "object" ? body.error.details : {},
     );
@@ -52,6 +53,35 @@ export function getUserFriendlyErrorMessage(
   if (!error) return "";
 
   if (error instanceof ApiError) {
+    if (context === "tablet_volume") {
+      const code = String(error.code);
+      const reason = typeof error.details.reason === "string" ? error.details.reason : undefined;
+
+      if (error.status === 423 || code === "DEVICE_LOCKED") {
+        return "No one is logged in on the tablet";
+      }
+      if (error.status === 504 && code === "DEVICE_OFFLINE" && reason === "ACK_TIMEOUT") {
+        return "Tablet didn't respond";
+      }
+      if (error.status === 409 && code === "DEVICE_OFFLINE") {
+        return "Tablet is offline";
+      }
+      if (error.status === 422 && code === "NOT_APPLICABLE" && reason === "VOLUME_BLOCKED") {
+        return "The tablet blocked that volume level";
+      }
+      if (error.status === 409 && code === "DUPLICATE_COMMAND_ID") {
+        return "That command is already in progress";
+      }
+      if (
+        error.status === 403 ||
+        error.status === 404 ||
+        error.status === 410 ||
+        error.message
+      ) {
+        return error.message || "Unable to complete the tablet volume request.";
+      }
+    }
+
     if (error.code === "NETWORK_ERROR") {
       return "Unable to connect. Check your internet connection and try again.";
     }
@@ -96,10 +126,10 @@ export function getUserFriendlyErrorMessage(
         return "Too many attempts. Please wait before trying again.";
 
       case "FORBIDDEN":
-        return "You do not have permission to perform this action.";
+        return error.message || "You do not have permission to perform this action.";
 
       case "NOT_FOUND":
-        return "The requested resource could not be found.";
+        return error.message || "The requested resource could not be found.";
 
       case "SOLE_ROOT_ADMIN":
         return "Action blocked because every live device must retain at least one root_admin.";
@@ -111,7 +141,7 @@ export function getUserFriendlyErrorMessage(
         return "This user is already a member of the device.";
 
       case "DEVICE_DELETED":
-        return "This device has been deleted.";
+        return error.message || "This device has been deleted.";
 
       case "DEVICE_OFFLINE":
         return "This device is currently offline.";
@@ -120,12 +150,16 @@ export function getUserFriendlyErrorMessage(
         return "This device is currently locked.";
 
       default:
-        return "Unable to complete the request. Please try again.";
+        return error.message || "Unable to complete the request. Please try again.";
     }
   }
 
   if (typeof error === "string") {
     return error;
+  }
+
+  if (error instanceof Error && error.message) {
+    return error.message;
   }
 
   return "Unable to complete the request. Please try again.";

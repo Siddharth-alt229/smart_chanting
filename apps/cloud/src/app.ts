@@ -11,6 +11,8 @@ import { createMeRouter } from "./routes/me.ts";
 import { createTabRouter } from "./routes/tab.ts";
 import { createPlaybackRouter } from "./routes/playback.ts";
 import type { DeviceHubNamespace } from "./services/deviceHub.ts";
+import { createMediaRouter } from "./routes/media.ts";
+import { createTabSyncRouter } from "./routes/tabSync.ts";
 
 export function createApp(
   config: AppConfig,
@@ -34,10 +36,21 @@ export function createApp(
   app.use("/api/v1/me", authenticate, createMeRouter(config, deviceHub));
   app.use("/api/v1/tab", createTabRouter(config, loginLimiter, authenticate, deviceHub));
 
+  app.use(
+    "/api/v1/tab",
+    createTabSyncRouter(config, authenticate),
+  );
+
   // Mount playback before the general devices router.
   app.use(
     "/api/v1/devices",
     createPlaybackRouter(config, deviceHub, authenticate),
+  );
+
+  app.use(
+    "/api/v1/devices",
+    authenticate,
+    createMediaRouter(config),
   );
 
   app.use(

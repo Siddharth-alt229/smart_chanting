@@ -460,3 +460,27 @@ code {
   justify-content: flex-end;
   gap: 10px;
 }
+
+.sc-volume-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.sc-slider-wrap {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sc-slider-wrap input[type="range"] {
+  width: 100%;
+  cursor: pointer;
+}
+
+.sc-slider-wrap input[type="range"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}

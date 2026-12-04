@@ -189,3 +189,32 @@ export interface CreatedServiceTokenResponse {
   scopes: ("status:read" | "playback:control" | "library:read")[];
   expires_at: string | null;
 }
+
+export interface DeviceStatusResponse {
+  online: boolean;
+  locked: boolean;
+  volume: number | null;
+  volumeSteps: number | null;
+  reportedAt: string | null;
+}
+
+export type SetVolumeCommandRequest = {
+  commandId: string;
+  type: "setVolume";
+  args: { level: number };
+};
+
+export type AdjustVolumeCommandRequest = {
+  commandId: string;
+  type: "adjustVolume";
+  args: { delta: -10 | 10 };
+};
+
+export type VolumeCommandRequest = SetVolumeCommandRequest | AdjustVolumeCommandRequest;
+
+export interface VolumeCommandResponse {
+  commandId: string;
+  seq: number;
+  ok: boolean;
+  volume: number | null;
+}

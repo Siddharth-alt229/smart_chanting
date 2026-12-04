@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.smartchanting.tab.data.ActiveSession
+import com.smartchanting.tab.filemanager.ui.FileManagerScreen
 import com.smartchanting.tab.launcher.LauncherTileSpec
 import com.smartchanting.tab.launcher.ResolvedLauncherTile
 
@@ -65,7 +67,21 @@ fun LauncherScreen(
     onLogout: () -> Unit,
     onLaunchTile: (ResolvedLauncherTile) -> Unit
 ) {
+    val context = LocalContext.current
     var activePlaceholder by remember { mutableStateOf<LauncherTileSpec.Placeholder?>(null) }
+    var fileManagerOpen by remember { mutableStateOf(false) }
+
+    if (fileManagerOpen) {
+        BackHandler(enabled = true) {
+            fileManagerOpen = false
+        }
+        FileManagerScreen(
+            context = context,
+            session = session,
+            onBackToLauncher = { fileManagerOpen = false }
+        )
+        return
+    }
 
     if (activePlaceholder != null) {
         val placeholder = activePlaceholder!!
@@ -199,14 +215,15 @@ fun LauncherScreen(
         ) {
             items(tiles, key = { it.spec.id }) { tile ->
                 val isPlaceholder = tile.spec is LauncherTileSpec.Placeholder
-                val clickable = isPlaceholder || tile.isInstalled
+                val isFileManager = tile.spec is LauncherTileSpec.FileManager
+                val clickable = isPlaceholder || isFileManager || tile.isInstalled
 
                 Surface(
                     onClick = {
-                        if (tile.spec is LauncherTileSpec.Placeholder) {
-                            activePlaceholder = tile.spec
-                        } else if (tile.isInstalled) {
-                            onLaunchTile(tile)
+                        when (tile.spec) {
+                            is LauncherTileSpec.Placeholder -> activePlaceholder = tile.spec
+                            is LauncherTileSpec.FileManager -> fileManagerOpen = true
+                            else -> if (tile.isInstalled) onLaunchTile(tile)
                         }
                     },
                     enabled = clickable,

@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useMemo, useState } from "react";
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuth } from "../features/auth/AuthContext";
@@ -13,13 +13,36 @@ import type {
   DeviceInvitesResponse,
   DeviceMemberDTO,
   DeviceMembersResponse,
+  DeviceStatusResponse,
   RoleName,
   ServiceTokenPublicDTO,
   ServiceTokensResponse,
+  VolumeCommandRequest,
+  VolumeCommandResponse,
 } from "../types/contracts";
 
 const ALL_SCOPES = ["status:read", "playback:control", "library:read"] as const;
 type TokenScope = (typeof ALL_SCOPES)[number];
+
+function normalizeStatusPayload(raw: unknown): DeviceStatusResponse {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const online = Boolean(obj.online);
+  const locked = Boolean(obj.locked);
+  const volume = typeof obj.volume === "number" && Number.isFinite(obj.volume) ? obj.volume : null;
+  const volumeSteps =
+    typeof obj.volumeSteps === "number" && Number.isFinite(obj.volumeSteps)
+      ? obj.volumeSteps
+      : null;
+  const reportedAt = typeof obj.reportedAt === "string" ? obj.reportedAt : null;
+
+  return {
+    online,
+    locked,
+    volume,
+    volumeSteps,
+    reportedAt,
+  };
+}
 
 export const DevicePage: React.FC = () => {
   const { id: rawDeviceId } = useParams<{ id: string }>();
@@ -38,6 +61,20 @@ export const DevicePage: React.FC = () => {
   // Feedback banner
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<unknown>(null);
+
+  // Tablet volume card state
+  const [tabletStatus, setTabletStatus] = useState<DeviceStatusResponse | null>(null);
+  const [lastKnownVolume, setLastKnownVolume] = useState<number | null>(null);
+  const [sliderValue, setSliderValue] = useState<number>(0);
+  const [isDraggingSlider, setIsDraggingSlider] = useState<boolean>(false);
+  const [sendingVolumeCmd, setSendingVolumeCmd] = useState<boolean>(false);
+  const [volumeError, setVolumeError] = useState<unknown>(null);
+  const [volumeFeedback, setVolumeFeedback] = useState<string | null>(null);
+
+  const isDraggingRef = useRef<boolean>(false);
+  const pollInFlightRef = useRef<boolean>(false);
+  const latestCommandAppliedAtRef = useRef<number>(0);
+  const latestCommandSeqRef = useRef<number>(0);
 
   // Rename state
   const [renameValue, setRenameValue] = useState("");
@@ -70,6 +107,185 @@ export const DevicePage: React.FC = () => {
   const [copiedToken, setCopiedToken] = useState(false);
   const [tokenToRevoke, setTokenToRevoke] = useState<ServiceTokenPublicDTO | null>(null);
   const [revokingToken, setRevokingToken] = useState(false);
+
+  const applyStatusSnapshot = useCallback((normalized: DeviceStatusResponse) => {
+    if (typeof normalized.volume === "number" && Number.isFinite(normalized.volume)) {
+      setLastKnownVolume(normalized.volume);
+    }
+
+    const reportedMs = normalized.reportedAt ? Date.parse(normalized.reportedAt) : Number.NaN;
+    const isStalePoll =
+      !Number.isNaN(reportedMs) &&
+      latestCommandAppliedAtRef.current > 0 &&
+      reportedMs < latestCommandAppliedAtRef.current;
+
+    if (isStalePoll) {
+      setTabletStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              online: normalized.online,
+              locked: normalized.locked,
+              volumeSteps: normalized.volumeSteps,
+              reportedAt: normalized.reportedAt,
+            }
+          : normalized,
+      );
+      return;
+    }
+
+    setTabletStatus(normalized);
+    if (
+      !isDraggingRef.current &&
+      typeof normalized.volume === "number" &&
+      Number.isFinite(normalized.volume)
+    ) {
+      setSliderValue(normalized.volume);
+    }
+  }, []);
+
+  const fetchTabletStatus = useCallback(
+    async (options?: { ignoreStaleGuard?: boolean }): Promise<DeviceStatusResponse | null> => {
+      if (!deviceId) return null;
+      if (pollInFlightRef.current) return null;
+      pollInFlightRef.current = true;
+      try {
+        const raw = await api<unknown>(`/devices/${encodeURIComponent(deviceId)}/status`, {
+          skipRetry: true,
+        });
+        const normalized = normalizeStatusPayload(raw);
+        if (options?.ignoreStaleGuard) {
+          latestCommandAppliedAtRef.current = 0;
+        }
+        applyStatusSnapshot(normalized);
+        return normalized;
+      } catch {
+        return null;
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    },
+    [deviceId, applyStatusSnapshot],
+  );
+
+  // Poll GET /devices/{id}/status every 3s while page is visible; stop when hidden or unmounted; never overlap.
+  useEffect(() => {
+    if (!deviceId) return;
+
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const clearScheduled = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const tick = async () => {
+      if (cancelled || document.visibilityState !== "visible") {
+        clearScheduled();
+        return;
+      }
+      await fetchTabletStatus();
+      if (!cancelled && document.visibilityState === "visible") {
+        timerId = window.setTimeout(() => {
+          void tick();
+        }, 3000);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      clearScheduled();
+      if (!cancelled && document.visibilityState === "visible") {
+        void tick();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    if (document.visibilityState === "visible") {
+      void tick();
+    }
+
+    return () => {
+      cancelled = true;
+      clearScheduled();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [deviceId, fetchTabletStatus]);
+
+  const sendVolumeCommand = useCallback(
+    async (payload: VolumeCommandRequest) => {
+      if (!deviceId) return;
+      setSendingVolumeCmd(true);
+      setVolumeError(null);
+      setVolumeFeedback(null);
+
+      try {
+        const res = await api<VolumeCommandResponse>(
+          `/devices/${encodeURIComponent(deviceId)}/commands`,
+          {
+            method: "POST",
+            skipRetry: true,
+            body: JSON.stringify(payload),
+          },
+        );
+
+        const appliedAtMs = Date.now();
+        latestCommandAppliedAtRef.current = appliedAtMs;
+        if (typeof res.seq === "number" && res.seq > latestCommandSeqRef.current) {
+          latestCommandSeqRef.current = res.seq;
+        }
+
+        if (typeof res.volume === "number" && Number.isFinite(res.volume)) {
+          setLastKnownVolume(res.volume);
+          if (!isDraggingRef.current) {
+            setSliderValue(res.volume);
+          }
+          setTabletStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  volume: res.volume,
+                }
+              : prev,
+          );
+          setVolumeFeedback(`Volume set to ${res.volume}`);
+        } else if (res.ok) {
+          setVolumeFeedback("Volume command applied.");
+        }
+      } catch (err) {
+        setVolumeError(err);
+        await fetchTabletStatus({ ignoreStaleGuard: true });
+      } finally {
+        setSendingVolumeCmd(false);
+      }
+    },
+    [deviceId, fetchTabletStatus],
+  );
+
+  const commitSliderVolume = useCallback(
+    (levelToSend: number) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(levelToSend)));
+      void sendVolumeCommand({
+        commandId: crypto.randomUUID(),
+        type: "setVolume",
+        args: { level: clamped },
+      });
+    },
+    [sendVolumeCommand],
+  );
+
+  const handleAdjustVolume = useCallback(
+    (delta: -10 | 10) => {
+      void sendVolumeCommand({
+        commandId: crypto.randomUUID(),
+        type: "adjustVolume",
+        args: { delta },
+      });
+    },
+    [sendVolumeCommand],
+  );
 
   const loadDeviceAndMembers = useCallback(async () => {
     if (!deviceId) return;
@@ -412,6 +628,20 @@ export const DevicePage: React.FC = () => {
     ? permissions.canSelfLeave(user?.id ?? null, members)
     : { allowed: false, reason: "Membership not found." };
 
+  const isTabletOnline = Boolean(tabletStatus?.online);
+  const isTabletLocked = Boolean(tabletStatus?.locked);
+  const statusStateLabel = tabletStatus
+    ? isTabletLocked
+      ? "Locked"
+      : isTabletOnline
+        ? "Online"
+        : "Offline"
+    : "Unknown";
+
+  const displayedVolume =
+    typeof tabletStatus?.volume === "number" ? tabletStatus.volume : lastKnownVolume;
+  const volumeControlsDisabled = !isTabletOnline || sendingVolumeCmd;
+
   return (
     <section className="sc-section">
       <div className="sc-section-header">
@@ -430,6 +660,134 @@ export const DevicePage: React.FC = () => {
           {statusMessage}
         </div>
       )}
+
+      {/* Tablet Volume Card (shown for every role) */}
+      <div className="sc-card" aria-label="Tablet">
+        <div className="sc-section-header">
+          <h2>Tablet</h2>
+          <span className="sc-badge">{statusStateLabel}</span>
+        </div>
+
+        <dl className="sc-meta-grid">
+          <div>
+            <dt>Volume</dt>
+            <dd>
+              {displayedVolume !== null ? (
+                <>
+                  <strong>{displayedVolume}</strong>
+                  {!isTabletOnline && <span className="sc-muted"> (last known)</span>}
+                </>
+              ) : (
+                <span className="sc-muted">Unavailable</span>
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt>Volume steps</dt>
+            <dd>
+              {typeof tabletStatus?.volumeSteps === "number"
+                ? tabletStatus.volumeSteps
+                : <span className="sc-muted">—</span>}
+            </dd>
+          </div>
+          <div>
+            <dt>Reported at</dt>
+            <dd>
+              {tabletStatus?.reportedAt ? (
+                new Date(tabletStatus.reportedAt).toLocaleString()
+              ) : (
+                <span className="sc-muted">—</span>
+              )}
+            </dd>
+          </div>
+        </dl>
+
+        <ErrorMessage error={volumeError} context="tablet_volume" />
+        {volumeFeedback && (
+          <div className="sc-alert sc-alert-success" role="status">
+            {volumeFeedback}
+          </div>
+        )}
+
+        <div className="sc-volume-controls">
+          <button
+            type="button"
+            className="sc-btn sc-btn-secondary"
+            aria-label="Decrease volume by 10"
+            disabled={volumeControlsDisabled}
+            onClick={() => handleAdjustVolume(-10)}
+          >
+            −
+          </button>
+
+          <div className="sc-slider-wrap">
+            <label htmlFor="tablet-volume-slider">
+              Volume level: <strong>{sliderValue}</strong>
+              {isDraggingSlider && <span className="sc-muted"> (adjusting)</span>}
+            </label>
+            <input
+              id="tablet-volume-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={sliderValue}
+              disabled={volumeControlsDisabled}
+              onPointerDown={() => {
+                isDraggingRef.current = true;
+                setIsDraggingSlider(true);
+              }}
+              onPointerUp={(e) => {
+                const releasedValue = Number((e.currentTarget as HTMLInputElement).value);
+                isDraggingRef.current = false;
+                setIsDraggingSlider(false);
+                commitSliderVolume(releasedValue);
+              }}
+              onPointerCancel={() => {
+                isDraggingRef.current = false;
+                setIsDraggingSlider(false);
+              }}
+              onMouseDown={() => {
+                isDraggingRef.current = true;
+                setIsDraggingSlider(true);
+              }}
+              onMouseUp={(e) => {
+                const releasedValue = Number((e.currentTarget as HTMLInputElement).value);
+                isDraggingRef.current = false;
+                setIsDraggingSlider(false);
+                commitSliderVolume(releasedValue);
+              }}
+              onTouchStart={() => {
+                isDraggingRef.current = true;
+                setIsDraggingSlider(true);
+              }}
+              onTouchEnd={(e) => {
+                const releasedValue = Number((e.currentTarget as HTMLInputElement).value);
+                isDraggingRef.current = false;
+                setIsDraggingSlider(false);
+                commitSliderVolume(releasedValue);
+              }}
+              onChange={(e) => {
+                const nextVal = Number(e.target.value);
+                setSliderValue(nextVal);
+                if (!isDraggingRef.current) {
+                  commitSliderVolume(nextVal);
+                }
+              }}
+            />
+          </div>
+
+          <button
+            type="button"
+            className="sc-btn sc-btn-secondary"
+            aria-label="Increase volume by 10"
+            disabled={volumeControlsDisabled}
+            onClick={() => handleAdjustVolume(10)}
+          >
+            +
+          </button>
+        </div>
+      </div>
 
       {/* Device Details */}
       <div className="sc-card">
