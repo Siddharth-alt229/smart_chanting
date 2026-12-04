@@ -915,7 +915,6 @@ export function createTabSyncRouter(
       _id: transferId,
       device_id: deviceId,
       status: "ready",
-      purpose: { $ne: "lyrics_update" },
       expires_at: { $gt: new Date() },
     }).exec();
 
@@ -930,6 +929,8 @@ export function createTabSyncRouter(
     const page = allParts.slice(cursor, cursor + 20);
     res.json({
       transfer_id: transferId,
+      track_id: String(transfer.track_id),
+      purpose: transfer.purpose,
       urls: page.map((part) => ({
         file_name: part.file_name,
         n: part.n,
@@ -950,8 +951,10 @@ export function createTabSyncRouter(
   }));
 
   // POST /tab/transfers/:tid/ack
+
+  // POST /tab/transfers/:tid/ack
   router.post("/transfers/:tid/ack", asyncHandler(async (req, res) => {
-    const { deviceId } = await tabIdentity(req);
+    const { deviceId, actorUserId } = await tabIdentity(req);
     const transferId = String(req.params.tid);
     const files = req.body?.files;
 
@@ -962,10 +965,15 @@ export function createTabSyncRouter(
     const transfer = await TransferModel.findOne({
       _id: transferId,
       device_id: deviceId,
-      purpose: { $ne: "lyrics_update" },
       status: { $in: ["ready", "delivered"] },
+      expires_at: { $gt: new Date() },
     }).exec();
-    if (!transfer) throw new AppError(404, "NOT_FOUND", "Transfer not found");
+
+    if (!transfer) {
+      throw new AppError(404, "NOT_FOUND", "Transfer not found");
+    }
+
+    const isLyricsUpdate = transfer.purpose === "lyrics_update";
 
     if (
       files.length !== transfer.files.length ||
@@ -980,39 +988,66 @@ export function createTabSyncRouter(
 
     for (const expected of transfer.files) {
       const actual = files.find((entry: any) => entry?.name === expected.name);
+
       if (
         !actual ||
         typeof actual.sha256 !== "string" ||
-        actual.sha256.toLowerCase() !== expected.sha256
+        actual.sha256.toLowerCase() !== expected.sha256.toLowerCase()
       ) {
-        throw new AppError(422, "VALIDATION_FAILED", "Tablet file checksum does not match", {
-          file: expected.name,
-        });
+        throw new AppError(
+          422,
+          "VALIDATION_FAILED",
+          "Tablet file checksum does not match",
+          { file: expected.name },
+        );
       }
+    }
+
+    if (isLyricsUpdate && !transfer.lyrics_applied_at) {
+      throw new AppError(
+        409,
+        "VALIDATION_FAILED",
+        "Lyrics metadata has not yet been applied to the track",
+      );
     }
 
     const track = await TrackModel.findOne({
       _id: transfer.track_id,
       device_id: deviceId,
     }).exec();
-    if (!track) throw new AppError(404, "NOT_FOUND", "Track no longer exists");
 
-    const mainFileName =
-      track.media_type === "video" ? "video.mp4" : `audio.${track.format}`;
+    if (!track) {
+      throw new AppError(404, "NOT_FOUND", "Track no longer exists");
+    }
 
-    const mainFileAck = files.find(
-      (entry: any) => entry?.name === mainFileName,
-    );
+    // Normal media transfers must include and verify the main media file.
+    // Lyrics transfers contain no audio/video file.
+    if (!isLyricsUpdate) {
+      const mainFileName =
+        track.media_type === "video"
+          ? "video.mp4"
+          : `audio.${track.format}`;
 
-    if (
-      !mainFileAck ||
-      typeof mainFileAck.sha256 !== "string" ||
-      track.sha256 !== mainFileAck.sha256.toLowerCase()
-    ) {
+      const mainFileAck = files.find(
+        (entry: any) => entry?.name === mainFileName,
+      );
+
+      if (
+        !mainFileAck ||
+        typeof mainFileAck.sha256 !== "string" ||
+        track.sha256 !== mainFileAck.sha256.toLowerCase()
+      ) {
+        throw new AppError(
+          422,
+          "VALIDATION_FAILED",
+          "Main media checksum does not match",
+        );
+      }
+    } else if (track.media_type !== "audio") {
       throw new AppError(
-        422,
+        409,
         "VALIDATION_FAILED",
-        "Main media checksum does not match",
+        "Lyrics transfer target is not an audio track",
       );
     }
 
@@ -1020,11 +1055,11 @@ export function createTabSyncRouter(
 
     try {
       await session.withTransaction(async () => {
-      const currentTransfer = await TransferModel.findOne({
-        _id: transferId,
-        device_id: deviceId,
-        status: { $in: ["ready", "delivered"] },
-      }).session(session).exec();
+        const currentTransfer = await TransferModel.findOne({
+          _id: transferId,
+          device_id: deviceId,
+          status: { $in: ["ready", "delivered"] },
+        }).session(session).exec();
 
         const currentTrack = await TrackModel.findOne({
           _id: transfer.track_id,
@@ -1032,10 +1067,32 @@ export function createTabSyncRouter(
         }).session(session).exec();
 
         if (!currentTransfer || !currentTrack) {
-          throw new AppError(404, "NOT_FOUND", "Transfer or track no longer exists");
+          throw new AppError(
+            404,
+            "NOT_FOUND",
+            "Transfer or track no longer exists",
+          );
         }
 
-        if (currentTransfer.status !== "delivered") {
+        if (currentTransfer.purpose === "lyrics_update") {
+          if (!currentTransfer.lyrics_applied_at) {
+            throw new AppError(
+              409,
+              "VALIDATION_FAILED",
+              "Lyrics metadata has not yet been applied to the track",
+            );
+          }
+
+          if (currentTransfer.status !== "delivered") {
+            currentTransfer.status = "delivered";
+            currentTransfer.acknowledged_at = new Date();
+            await currentTransfer.save({ session });
+          }
+
+          // IMPORTANT:
+          // Do not modify the track's media state or revision.
+          // Do not delete Cloudinary assets: track.lyrics references them.
+        } else if (currentTransfer.status !== "delivered") {
           currentTransfer.status = "delivered";
           currentTransfer.acknowledged_at = new Date();
 
@@ -1047,7 +1104,7 @@ export function createTabSyncRouter(
 
           await writeTabOperation({
             deviceId,
-            actorUserId: String(req.auth!.user._id),
+            actorUserId,
             opId: crypto.randomUUID(),
             type: "transfer.delivered",
             targetId: transferId,
@@ -1063,10 +1120,15 @@ export function createTabSyncRouter(
       await session.endSession();
     }
 
-    const publicIds = transfer.files.flatMap((file) =>
-      file.parts.map((part) => part.public_id),
-    );
-    await deleteRawAssets(config, publicIds);
+    // Media transfer assets are temporary and can be removed after delivery.
+    // Lyrics assets are permanent track assets and must be retained.
+    if (!isLyricsUpdate) {
+      const publicIds = transfer.files.flatMap((file) =>
+        file.parts.map((part) => part.public_id),
+      );
+
+      await deleteRawAssets(config, publicIds);
+    }
 
     res.json({
       transfer_id: transferId,
@@ -1074,6 +1136,7 @@ export function createTabSyncRouter(
       track_id: String(track._id),
     });
   }));
+
 
   return router;
 }

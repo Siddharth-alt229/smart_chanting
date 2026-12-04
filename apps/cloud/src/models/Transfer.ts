@@ -33,6 +33,7 @@ export interface TransferDoc extends Document {
   acknowledged_at: Date | null;
   created_at: Date;
   updated_at: Date;
+  lyrics_applied_at: Date | null;
   purpose: "media" | "lyrics_update";
 }
 
@@ -88,6 +89,10 @@ const TransferSchema = new Schema<TransferDoc>(
     acknowledged_at: { type: Date, default: null },
   },
   { timestamps: { createdAt: "created_at", updatedAt: "updated_at" } },
+  lyrics_applied_at: {
+    type: Date,
+    default: null,
+  },
 );
 
 TransferSchema.index({ device_id: 1, status: 1, expires_at: 1 });

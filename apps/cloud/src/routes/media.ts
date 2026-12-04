@@ -381,6 +381,7 @@ export function createMediaRouter(config: AppConfig): Router {
                 track_id: track._id,
                 purpose: "lyrics_update",
                 status: "ready",
+                lyrics_applied_at: null,
                 expires_at: { $gt: new Date() },
               }).session(session).exec();
 
@@ -492,8 +493,7 @@ export function createMediaRouter(config: AppConfig): Router {
             track.lyrics = nextLyrics;
 
             if (transfer) {
-              transfer.status = "delivered";
-              transfer.acknowledged_at = new Date();
+              transfer.lyrics_applied_at = new Date();
               await transfer.save({ session });
             }
           }
@@ -1437,19 +1437,18 @@ export function createMediaRouter(config: AppConfig): Router {
           current.status = "ready";
           await current.save({ session });
 
-          if (current.purpose !== "lyrics_update") {
-            await writeWebSyncOp(
-              deviceId,
-              String(req.auth!.user._id),
-              "transfer.ready",
-              transferId,
-              {
-                transfer_id: transferId,
-                track_id: String(current.track_id),
-              },
-              session,
-            );
-          }
+          await writeWebSyncOp(
+            deviceId,
+            String(req.auth!.user._id),
+            "transfer.ready",
+            transferId,
+            {
+              transfer_id: transferId,
+              track_id: String(current.track_id),
+              purpose: current.purpose,
+            },
+            session,
+          );
         });
       } finally {
         await session.endSession();
@@ -1472,6 +1471,13 @@ export function createMediaRouter(config: AppConfig): Router {
         _id: req.params.tid,
         device_id: req.params.id,
         status: { $in: ["uploading", "ready"] },
+        $or: [
+          { purpose: { $ne: "lyrics_update" } },
+          {
+            purpose: "lyrics_update",
+            lyrics_applied_at: null,
+          },
+        ],
       }).exec();
       if (!transfer) throw new AppError(404, "NOT_FOUND", "Transfer not found");
 
