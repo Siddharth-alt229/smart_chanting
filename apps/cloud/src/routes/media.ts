@@ -406,28 +406,39 @@ export function createMediaRouter(config: AppConfig): Router {
             const nextLyrics = requestedLyrics.map((item) => {
               // Prefer an exact existing entry. Also allow a filename or
               // language rename when the underlying file content is unchanged.
-              const existing =
-                track.lyrics.find((entry) =>
-                  !retainedAssetIds.has(String(entry.asset_public_id ?? "")) &&
-                  Boolean(entry.asset_public_id) &&
-                  entry.lang.toLowerCase() === item.lang &&
-                  entry.filename === item.filename &&
-                  entry.sha256.toLowerCase() === item.sha256
-                ) ??
-                track.lyrics.find((entry) =>
-                  !retainedAssetIds.has(String(entry.asset_public_id ?? "")) &&
-                  Boolean(entry.asset_public_id) &&
-                  entry.sha256.toLowerCase() === item.sha256
-                );
+            const exactExisting = track.lyrics.find(
+              (entry) =>
+                entry.lang.toLowerCase() === item.lang &&
+                entry.filename === item.filename &&
+                entry.sha256.toLowerCase() === item.sha256
+            );
 
-              if (existing?.asset_public_id) {
-                retainedAssetIds.add(existing.asset_public_id);
-
-                return {
-                  ...item,
-                  asset_public_id: existing.asset_public_id,
-                };
+            if (exactExisting) {
+              if (exactExisting.asset_public_id) {
+                retainedAssetIds.add(exactExisting.asset_public_id);
               }
+
+              return {
+                ...item,
+                asset_public_id: exactExisting.asset_public_id ?? null,
+              };
+            }
+
+            const existingByHash = track.lyrics.find(
+              (entry) =>
+                Boolean(entry.asset_public_id) &&
+                !retainedAssetIds.has(entry.asset_public_id!) &&
+                entry.sha256.toLowerCase() === item.sha256
+            );
+
+            if (existingByHash?.asset_public_id) {
+              retainedAssetIds.add(existingByHash.asset_public_id);
+
+              return {
+                ...item,
+                asset_public_id: existingByHash.asset_public_id,
+              };
+            }
 
               const uploadKey = item.filename.toLowerCase();
               const file = uploadedFiles.get(uploadKey);
@@ -1426,17 +1437,19 @@ export function createMediaRouter(config: AppConfig): Router {
           current.status = "ready";
           await current.save({ session });
 
-          await writeWebSyncOp(
-            deviceId,
-            String(req.auth!.user._id),
-            "transfer.ready",
-            transferId,
-            {
-              transfer_id: transferId,
-              track_id: String(current.track_id),
-            },
-            session,
-          );
+          if (current.purpose !== "lyrics_update") {
+            await writeWebSyncOp(
+              deviceId,
+              String(req.auth!.user._id),
+              "transfer.ready",
+              transferId,
+              {
+                transfer_id: transferId,
+                track_id: String(current.track_id),
+              },
+              session,
+            );
+          }
         });
       } finally {
         await session.endSession();
