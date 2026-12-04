@@ -291,6 +291,17 @@ interface MediaDao {
         cloudTrackId: String
     ): IncomingLyricsMetadataEntity?
 
+    @Query("DELETE FROM album_tracks WHERE track_id = :trackId")
+    suspend fun removeTrackFromAllAlbums(trackId: String)
+
+    @Query(
+        """
+    DELETE FROM incoming_lyrics_metadata
+    WHERE cloud_track_id = :cloudTrackId
+    """
+    )
+    suspend fun deleteIncomingLyricsMetadata(cloudTrackId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertIncomingLyricsTransfer(
         transfer: IncomingLyricsTransferEntity

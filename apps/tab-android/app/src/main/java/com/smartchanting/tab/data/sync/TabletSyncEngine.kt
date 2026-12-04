@@ -63,9 +63,23 @@ class TabletSyncEngine(
                         )
                     }
 
+                    "track.delete" -> {
+                        val cloudTrackId = operation.targetId
+                            ?: error("track.delete has no target_id.")
+
+                        incomingLyricsCoordinator.onTrackDeleted(cloudTrackId)
+                    }
+
                     "transfer.ready" -> {
                         incomingLyricsCoordinator.onTransferReady(
                             operation.payload
+                        )
+                    }
+
+                    else -> {
+                        error(
+                            "Unsupported incoming cloud operation '${operation.type}' " +
+                                    "at sequence ${operation.seq}. Cursor has not advanced."
                         )
                     }
                 }
@@ -77,9 +91,6 @@ class TabletSyncEngine(
             }
 
             if (!response.hasMore) {
-                outbox.applyCloudSyncSequence(
-                    maxOf(cursor, response.currentRevision)
-                )
                 break
             }
 
@@ -95,7 +106,13 @@ class TabletSyncEngine(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val preparationErrors = mutableListOf<String>()
-                pullCloudOperations()
+
+                try {
+                    pullCloudOperations()
+                } catch (t: Throwable) {
+                    preparationErrors +=
+                        "Cloud pull: ${t.message ?: "Incoming sync failed"}"
+                }
                 // Recover unfinished lyrics jobs and detect local lyrics
                 // changes on tracks already registered in the cloud.
 

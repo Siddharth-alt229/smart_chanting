@@ -16,8 +16,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.time.Instant
 
@@ -47,15 +49,26 @@ class IncomingLyricsTransferCoordinator(
         encodeDefaults = true
     }
 
-    suspend fun onTransferReady(payload: kotlinx.serialization.json.JsonObject) {
-        val transferId = payload["transfer_id"]
-            ?.jsonPrimitive?.contentOrNull ?: return
-        val cloudTrackId = payload["track_id"]
-            ?.jsonPrimitive?.contentOrNull ?: return
-        val purpose = payload["purpose"]
-            ?.jsonPrimitive?.contentOrNull ?: return
+    suspend fun onTransferReady(payload: JsonObject) {
+        val transferId = (payload["transfer_id"] as? JsonPrimitive)
+            ?.contentOrNull
+            ?: error("transfer.ready has no transfer_id.")
 
-        if (purpose != "lyrics_update") return
+        val cloudTrackId = (payload["track_id"] as? JsonPrimitive)
+            ?.contentOrNull
+            ?: error("transfer.ready has no track_id.")
+
+        val purpose = (payload["purpose"] as? JsonPrimitive)
+            ?.contentOrNull
+            ?: error("transfer.ready has no purpose.")
+
+        if (purpose != "lyrics_update") {
+            error("Unsupported incoming transfer purpose: $purpose")
+        }
+
+        // A new lyrics transfer must never be paired with metadata
+        // left behind by the previous lyrics update.
+        dao.deleteIncomingLyricsMetadata(cloudTrackId)
 
         val now = Instant.now().toString()
         val existing = dao.getIncomingLyricsTransfer(transferId)
@@ -73,17 +86,65 @@ class IncomingLyricsTransferCoordinator(
             )
         )
 
-        processTransfer(transferId)
+        // The transfer is now durably recorded. A processing failure
+        // must not make the sync operation itself fail.
+        runCatching {
+            processTransfer(transferId)
+        }
+    }
+
+    suspend fun onTrackDeleted(cloudTrackId: String) {
+        val track = dao.getTrackByCloudId(cloudTrackId)
+            ?: return
+
+        if (track.deletedAt != null) return
+
+        dao.updateTrack(
+            track.copy(
+                deletedAt = Instant.now().toString(),
+                state = "pending_delete",
+                localState = "pending_delete"
+            )
+        )
+
+        dao.removeTrackFromAllAlbums(track.id)
     }
 
     suspend fun onTrackUpdate(
         cloudTrackId: String,
         payload: kotlinx.serialization.json.JsonObject
     ) {
-        val lyricsElement = payload["lyrics"] ?: return
-        val revision = payload["revision"]
+        val track = dao.getTrackByCloudId(cloudTrackId)
+            ?: error("Web update refers to an unknown track: $cloudTrackId")
+
+        val title = payload["title"]
             ?.jsonPrimitive?.contentOrNull
-            ?.toLongOrNull() ?: 0L
+
+        val aliasesElement = payload["voice_aliases"]
+
+        val aliasesJson = aliasesElement?.let {
+            json.decodeFromString<List<String>>(it.toString())
+        }
+
+        val revision = (payload["revision"] as? JsonPrimitive)
+            ?.contentOrNull
+            ?.toLongOrNull()
+            ?: dao.getIncomingLyricsMetadata(cloudTrackId)?.revision
+            ?: 0L
+
+        if (title != null || aliasesJson != null || revision != null) {
+            dao.updateTrack(
+                track.copy(
+                    title = title ?: track.title,
+                    voiceAliasesJson = aliasesJson?.let {
+                        json.encodeToString(it)
+                    } ?: track.voiceAliasesJson,
+                    revision = revision ?: track.revision
+                )
+            )
+        }
+
+        val lyricsElement = payload["lyrics"] ?: return
 
         // Normalise language tags using the same validator as local lyrics.
         val incoming = json.decodeFromString<List<CloudLyricsMetadata>>(
@@ -114,14 +175,19 @@ class IncomingLyricsTransferCoordinator(
 
         // Metadata may arrive before transfer.ready. Apply it immediately
         // only if all required files are already present and verified locally.
-        applyMetadataWithoutTransfer(cloudTrackId)
+// Metadata is now durably persisted. Failures while applying it
+// or processing a related transfer must not lose this operation.
+        runCatching {
+            applyMetadataWithoutTransfer(cloudTrackId)
 
-        // Or it may arrive after the transfer has already been staged.
-        val pending = dao.getPendingIncomingLyricsTransfers()
-            .filter { it.cloudTrackId == cloudTrackId }
+            val pending = dao.getPendingIncomingLyricsTransfers()
+                .filter { it.cloudTrackId == cloudTrackId }
 
-        for (transfer in pending) {
-            processTransfer(transfer.transferId)
+            for (transfer in pending) {
+                runCatching {
+                    processTransfer(transfer.transferId)
+                }
+            }
         }
     }
 
@@ -146,8 +212,15 @@ class IncomingLyricsTransferCoordinator(
         }
 
         val storage = storageManager.checkStorageAvailability()
-        require(storage is StorageAvailability.Available) {
-            "Removable microSD card is unavailable."
+
+        if (storage !is StorageAvailability.Available) {
+            saveState(
+                transfer,
+                STATE_WAITING_FOR_STORAGE,
+                transfer.stagedFilesJson,
+                "Removable microSD card is unavailable."
+            )
+            return
         }
 
         if (transfer.state != STATE_STAGED &&
@@ -433,7 +506,7 @@ class IncomingLyricsTransferCoordinator(
         }
 
 // All files have been installed and verified.
-// Commit the database changes as one Room transaction.
+// Commit the database changes as one Room transaction.on
             dao.applyIncomingLyricsUpdate(
                 trackId = trackId,
                 entries = installedEntries,
@@ -715,6 +788,7 @@ class IncomingLyricsTransferCoordinator(
         private const val STATE_ACK_PENDING = "ACK_PENDING"
         private const val STATE_ACKNOWLEDGED = "ACKNOWLEDGED"
         private const val STATE_FAILED = "FAILED"
+        private const val STATE_WAITING_FOR_STORAGE = "WAITING_FOR_STORAGE"
 
         private const val MAX_LYRICS_BYTES = 9L * 1024L * 1024L
         private val SHA256_REGEX = Regex("^[a-fA-F0-9]{64}$")
