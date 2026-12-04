@@ -314,8 +314,16 @@ export class DeviceHub extends DurableObject<Env> {
     }
 
     this.reservingCommandIds.add(commandId);
-    const connection =
-      await this.ctx.storage.get<ConnectionRecord>("connection");
+
+    let connection: ConnectionRecord | undefined;
+
+    try {
+      connection =
+        await this.ctx.storage.get<ConnectionRecord>("connection");
+    } catch (error) {
+      this.reservingCommandIds.delete(commandId);
+      throw error;
+    }
 
     if (connection && connection.sessionId !== sessionId) {
       this.closeConnection(connection.connectionId, 4401, "Session is no longer current");
@@ -352,6 +360,31 @@ export class DeviceHub extends DurableObject<Env> {
       this.reservingCommandIds.delete(commandId);
       throw error;
     }
+
+    const latestConnection =
+      await this.ctx.storage.get<ConnectionRecord>("connection");
+
+    const latestSocket =
+      latestConnection?.connectionId === connection.connectionId &&
+      latestConnection.sessionId === sessionId
+        ? this.findSocket(latestConnection.connectionId)
+        : null;
+
+    if (
+      !latestSocket ||
+      !latestConnection?.helloReceived ||
+      !this.isHealthy(latestSocket)
+    ) {
+      this.reservingCommandIds.delete(commandId);
+      return json(409, {
+        error: {
+          code: "DEVICE_OFFLINE",
+          message: "Tablet is offline",
+          details: {},
+        },
+      });
+    }
+    
     const command = {
       kind: "command",
       seq,
@@ -384,7 +417,7 @@ export class DeviceHub extends DurableObject<Env> {
       this.reservingCommandIds.delete(commandId);
 
       try {
-        socket.send(JSON.stringify(command));
+        latestSocket.send(JSON.stringify(command));
       } catch {
         clearTimeout(timeout);
         this.pending.delete(commandId);
@@ -517,12 +550,13 @@ export class DeviceHub extends DurableObject<Env> {
   }
 
   private async nextSequence(): Promise<number> {
-    const current = (await this.ctx.storage.get<number>("sequence")) ?? 0;
-    const next = current + 1;
-    await this.ctx.storage.put("sequence", next);
-    return next;
+    return this.ctx.storage.transaction(async (txn) => {
+      const current = (await txn.get<number>("sequence")) ?? 0;
+      const next = current + 1;
+      await txn.put("sequence", next);
+      return next;
+    });
   }
-
   async webSocketMessage(
     ws: WebSocket,
     message: string | ArrayBuffer,

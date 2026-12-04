@@ -93,7 +93,7 @@ export function createPlaybackAuth(
         throw new AppError(410, "DEVICE_DELETED", "Device has been deleted");
       }
 
-      if (String(device._id) !== deviceId) {
+      if (!serviceTokenBelongsToDevice(String(device._id), deviceId)) {
         throw new AppError(403, "FORBIDDEN", "Service token belongs to another device");
       }
 
