@@ -915,7 +915,7 @@ export function createTabSyncRouter(
       _id: transferId,
       device_id: deviceId,
       status: "ready",
-      lyrics: track.lyrics,
+      purpose: { $ne: "lyrics_update" },
       expires_at: { $gt: new Date() },
     }).exec();
 
