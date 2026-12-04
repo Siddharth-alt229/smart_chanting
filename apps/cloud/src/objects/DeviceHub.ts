@@ -656,17 +656,23 @@ export class DeviceHub extends DurableObject<Env> {
 
       ws.serializeAttachment(attachment);
 
-      const latestConnection =
-        await this.ctx.storage.get<ConnectionRecord>("connection");
+      const accepted = await this.ctx.storage.transaction(async (txn) => {
+        const latestConnection =
+          await txn.get<ConnectionRecord>("connection");
 
-      if (latestConnection?.connectionId !== attachment.connectionId) {
-        return;
-      }
+        if (latestConnection?.connectionId !== attachment.connectionId) {
+          return false;
+        }
 
-      await this.ctx.storage.put("lastStatus", {
-        ...status,
-        receivedAt: new Date().toISOString(),
-      } satisfies StoredTabStatus);
+        await txn.put("lastStatus", {
+          ...status,
+          receivedAt: new Date().toISOString(),
+        } satisfies StoredTabStatus);
+
+        return true;
+      });
+
+      if (!accepted) return;
       return;
     }
 
@@ -689,22 +695,29 @@ export class DeviceHub extends DurableObject<Env> {
         return;
       }
 
-      const lastStatus =
-        await this.ctx.storage.get<StoredTabStatus>("lastStatus");
+      const accepted = await this.ctx.storage.transaction(async (txn) => {
+        const latestConnection =
+          await txn.get<ConnectionRecord>("connection");
 
-      if (lastStatus) {
-        await this.ctx.storage.put("lastStatus", {
-          ...lastStatus,
-          volume: ack.volume,
-          receivedAt: new Date().toISOString(),
-        });
-      }
-      const latestConnection =
-        await this.ctx.storage.get<ConnectionRecord>("connection");
+        if (latestConnection?.connectionId !== attachment.connectionId) {
+          return false;
+        }
 
-      if (latestConnection?.connectionId !== attachment.connectionId) {
-        return;
-      }
+        const lastStatus =
+          await txn.get<StoredTabStatus>("lastStatus");
+
+        if (lastStatus) {
+          await txn.put("lastStatus", {
+            ...lastStatus,
+            volume: ack.volume,
+            receivedAt: new Date().toISOString(),
+          });
+        }
+
+        return true;
+      });
+
+      if (!accepted) return;
       if (ack.ok) {
         pending.resolve(json(200, {
           commandId: ack.commandId,
