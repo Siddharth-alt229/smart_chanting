@@ -1,0 +1,653 @@
+package com.smartchanting.tab.data.sync
+
+import com.smartchanting.tab.data.AuthRepository
+import com.smartchanting.tab.data.RefreshOutcome
+import com.smartchanting.tab.data.database.IncomingLyricsMetadataEntity
+import com.smartchanting.tab.data.database.IncomingLyricsTransferEntity
+import com.smartchanting.tab.data.database.LyricsEntity
+import com.smartchanting.tab.data.database.MediaDao
+import com.smartchanting.tab.media.id.IdGenerator
+import com.smartchanting.tab.media.library.Bcp47LanguageValidator
+import com.smartchanting.tab.media.library.LanguageValidationResult
+import com.smartchanting.tab.media.storage.HashingService
+import com.smartchanting.tab.media.storage.MediaStorageManager
+import com.smartchanting.tab.media.storage.StorageAvailability
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.time.Instant
+
+@Serializable
+private data class IncomingStagedLyricsFile(
+    val name: String,
+    val sha256: String,
+    val relativePath: String
+)
+
+class IncomingLyricsTransferCoordinator(
+    private val dao: MediaDao,
+    private val storageManager: MediaStorageManager,
+    private val hashingService: HashingService,
+    private val api: CloudMediaApiClient,
+    private val authRepository: AuthRepository,
+    private val idGenerator: IdGenerator
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    suspend fun onTransferReady(payload: kotlinx.serialization.json.JsonObject) {
+        val transferId = payload["transfer_id"]
+            ?.jsonPrimitive?.contentOrNull ?: return
+        val cloudTrackId = payload["track_id"]
+            ?.jsonPrimitive?.contentOrNull ?: return
+        val purpose = payload["purpose"]
+            ?.jsonPrimitive?.contentOrNull ?: return
+
+        if (purpose != "lyrics_update") return
+
+        val now = Instant.now().toString()
+        val existing = dao.getIncomingLyricsTransfer(transferId)
+
+        dao.upsertIncomingLyricsTransfer(
+            existing?.copy(
+                cloudTrackId = cloudTrackId,
+                updatedAt = now
+            ) ?: IncomingLyricsTransferEntity(
+                transferId = transferId,
+                cloudTrackId = cloudTrackId,
+                state = STATE_RECEIVED,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+
+        processTransfer(transferId)
+    }
+
+    suspend fun onTrackUpdate(
+        cloudTrackId: String,
+        payload: kotlinx.serialization.json.JsonObject
+    ) {
+        val lyricsElement = payload["lyrics"] ?: return
+        val revision = payload["revision"]
+            ?.jsonPrimitive?.contentOrNull
+            ?.toLongOrNull() ?: 0L
+
+        // Normalise language tags using the same validator as local lyrics.
+        val incoming = json.decodeFromString<List<CloudLyricsMetadata>>(
+            lyricsElement.toString()
+        )
+
+        require(incoming.size <= 3) {
+            "Cloud track update contains more than three lyrics files."
+        }
+
+        val normalized = incoming.map { item ->
+            val language = Bcp47LanguageValidator.validateAndNormalize(item.lang)
+            require(language is LanguageValidationResult.Valid) {
+                "Invalid lyrics language '${item.lang}'."
+            }
+            item.copy(lang = language.normalizedTag)
+        }
+
+        val now = Instant.now().toString()
+        dao.upsertIncomingLyricsMetadata(
+            IncomingLyricsMetadataEntity(
+                cloudTrackId = cloudTrackId,
+                lyricsJson = json.encodeToString(normalized),
+                revision = revision,
+                updatedAt = now
+            )
+        )
+
+        // Metadata may arrive before transfer.ready. Apply it immediately
+        // only if all required files are already present and verified locally.
+        applyMetadataWithoutTransfer(cloudTrackId)
+
+        // Or it may arrive after the transfer has already been staged.
+        val pending = dao.getPendingIncomingLyricsTransfers()
+            .filter { it.cloudTrackId == cloudTrackId }
+
+        for (transfer in pending) {
+            processTransfer(transfer.transferId)
+        }
+    }
+
+    suspend fun recoverPendingTransfers() {
+        for (transfer in dao.getPendingIncomingLyricsTransfers()) {
+            runCatching {
+                processTransfer(transfer.transferId)
+            }
+        }
+    }
+
+    private suspend fun processTransfer(transferId: String) {
+        var transfer = dao.getIncomingLyricsTransfer(transferId) ?: return
+
+        if (transfer.state == STATE_ACKNOWLEDGED) return
+
+        val track = dao.getTrackByCloudId(transfer.cloudTrackId)
+            ?: return
+
+        require(track.mediaType == "audio") {
+            "Lyrics transfer target is not an audio track."
+        }
+
+        val storage = storageManager.checkStorageAvailability()
+        require(storage is StorageAvailability.Available) {
+            "Removable microSD card is unavailable."
+        }
+
+        if (transfer.state != STATE_STAGED &&
+            transfer.state != STATE_WAITING_FOR_METADATA &&
+            transfer.state != STATE_ACK_PENDING
+        ) {
+            try {
+                transfer = downloadAndStage(transfer, storage)
+            } catch (t: Throwable) {
+                saveState(
+                    transfer,
+                    STATE_FAILED,
+                    transfer.stagedFilesJson,
+                    t.message
+                )
+                throw t
+            }
+        }
+
+        if (transfer.state == STATE_ACK_PENDING) {
+            acknowledge(transfer)
+            return
+        }
+
+        val metadata = dao.getIncomingLyricsMetadata(transfer.cloudTrackId)
+        if (metadata == null) {
+            saveState(
+                transfer,
+                STATE_WAITING_FOR_METADATA,
+                transfer.stagedFilesJson,
+                null
+            )
+            return
+        }
+
+        val installed = installIfComplete(
+            trackId = track.id,
+            transfer = transfer,
+            metadataJson = metadata.lyricsJson,
+            libraryRoot = storage.libraryRootDir,
+            stagingRoot = storage.stagingRootDir
+        )
+
+        if (!installed) {
+            saveState(
+                transfer,
+                STATE_WAITING_FOR_METADATA,
+                transfer.stagedFilesJson,
+                null
+            )
+            return
+        }
+
+        saveState(
+            transfer,
+            STATE_ACK_PENDING,
+            transfer.stagedFilesJson,
+            null
+        )
+
+        acknowledge(
+            dao.getIncomingLyricsTransfer(transferId) ?: transfer
+        )
+    }
+
+    private suspend fun downloadAndStage(
+        transfer: IncomingLyricsTransferEntity,
+        storage: StorageAvailability.Available
+    ): IncomingLyricsTransferEntity {
+        saveState(
+            transfer,
+            STATE_DOWNLOADING,
+            transfer.stagedFilesJson,
+            null
+        )
+
+        val token = obtainAccessToken()
+        val downloaded = mutableListOf<IncomingStagedLyricsFile>()
+        var cursor: Int? = null
+        var firstPage = true
+
+        do {
+            val page = api.getTransferDownloadUrls(
+                transferId = transfer.transferId,
+                cursor = cursor,
+                accessToken = token
+            )
+
+            require(page.transferId == transfer.transferId) {
+                "Download URL response belongs to another transfer."
+            }
+            require(page.trackId == transfer.cloudTrackId) {
+                "Download URL response belongs to another track."
+            }
+            require(page.purpose == "lyrics_update") {
+                "Unexpected transfer purpose."
+            }
+
+            for (part in page.urls) {
+                require(part.n == 0) {
+                    "Lyrics transfers must contain one part per file."
+                }
+                require(isSafeLyricsFilename(part.fileName)) {
+                    "Invalid lyrics filename '${part.fileName}'."
+                }
+                require(part.sizeBytes in 1..MAX_LYRICS_BYTES) {
+                    "Lyrics file size is outside the permitted range."
+                }
+                require(part.sha256.matches(SHA256_REGEX)) {
+                    "Invalid SHA-256 for ${part.fileName}."
+                }
+                require(downloaded.none { it.name == part.fileName }) {
+                    "Duplicate file in transfer: ${part.fileName}."
+                }
+
+                val relativePath =
+                    "incoming_lyrics/${transfer.transferId}/${part.fileName}"
+                val destination = resolveStagingFile(
+                    storage.stagingRootDir,
+                    relativePath
+                )
+
+                api.downloadSignedFile(
+                    url = part.url,
+                    destination = destination
+                )
+
+                require(destination.length() == part.sizeBytes) {
+                    "Downloaded size mismatch for ${part.fileName}."
+                }
+
+                val actualHash = hashingService.computeSha256(destination)
+                require(actualHash.equals(part.sha256, ignoreCase = true)) {
+                    "SHA-256 mismatch for ${part.fileName}."
+                }
+
+                downloaded += IncomingStagedLyricsFile(
+                    name = part.fileName,
+                    sha256 = actualHash,
+                    relativePath = relativePath
+                )
+            }
+
+            cursor = page.nextCursor
+            firstPage = false
+        } while (cursor != null)
+
+        require(!firstPage && downloaded.isNotEmpty()) {
+            "Lyrics transfer contained no downloadable files."
+        }
+
+        val now = Instant.now().toString()
+        val updated = transfer.copy(
+            state = STATE_WAITING_FOR_METADATA,
+            stagedFilesJson = json.encodeToString(downloaded),
+            lastError = null,
+            updatedAt = now
+        )
+
+        dao.upsertIncomingLyricsTransfer(updated)
+        return updated
+    }
+
+    private suspend fun installIfComplete(
+        trackId: String,
+        transfer: IncomingLyricsTransferEntity,
+        metadataJson: String,
+        libraryRoot: File,
+        stagingRoot: File
+    ): Boolean {
+        val desired = json.decodeFromString<List<CloudLyricsMetadata>>(
+            metadataJson
+        )
+        val staged = json.decodeFromString<List<IncomingStagedLyricsFile>>(
+            transfer.stagedFilesJson
+        )
+
+        val stagedByName = staged.associateBy { it.name }
+        val existing = dao.getLyricsForTrack(trackId).associateBy { it.lang }
+
+        // Every transferred file must be part of the metadata update.
+        if (staged.any { file ->
+                desired.none {
+                    it.filename == file.name &&
+                            it.sha256.equals(file.sha256, ignoreCase = true)
+                }
+            }
+        ) {
+            error("Transfer contains a file not present in the applied lyrics metadata.")
+        }
+
+        val installedEntries = mutableListOf<LyricsEntity>()
+        val retainedPaths = mutableSetOf<String>()
+
+        for (item in desired) {
+            val old = existing[item.lang]
+            val stagedFile = stagedByName[item.filename]
+
+            val localFile: File
+            val relativePath: String
+
+            if (stagedFile != null) {
+                require(stagedFile.sha256.equals(item.sha256, ignoreCase = true)) {
+                    "Staged file hash does not match metadata for ${item.filename}."
+                }
+
+                val extension = item.filename.substringAfterLast('.').lowercase()
+                require(extension == "txt" || extension == "md") {
+                    "Unsupported lyrics extension."
+                }
+
+                val target = storageManager.lyricsFileForTrack(
+                    libraryRootDir = libraryRoot,
+                    trackId = trackId,
+                    normalizedLang = item.lang,
+                    ext = extension
+                )
+
+                val source = resolveStagingFile(
+                    stagingRoot,
+                    stagedFile.relativePath
+                )
+
+                installAtomically(source, target)
+
+                localFile = target
+                relativePath = storageManager.relativeTrackPath(
+                    trackId,
+                    target.name
+                )
+            } else {
+                // An unchanged entry need not be downloaded again.
+                if (old == null) return false
+
+                val candidate = resolveLibraryFile(
+                    libraryRoot,
+                    old.localFilePath
+                )
+
+                if (!candidate.isFile) return false
+
+                val actualHash = hashingService.computeSha256(candidate)
+                if (!actualHash.equals(item.sha256, ignoreCase = true)) {
+                    return false
+                }
+
+                localFile = candidate
+                relativePath = old.localFilePath
+            }
+
+            val actualHash = hashingService.computeSha256(localFile)
+            require(actualHash.equals(item.sha256, ignoreCase = true)) {
+                "Installed lyrics file failed verification: ${item.filename}."
+            }
+
+            retainedPaths += relativePath
+
+            installedEntries += LyricsEntity(
+                id = old?.id ?: idGenerator.newId(),
+                trackId = trackId,
+                lang = item.lang,
+                filename = item.filename,
+                sha256 = actualHash,
+                localFilePath = relativePath,
+                createdAt = old?.createdAt ?: Instant.now().toString(),
+                updatedAt = Instant.now().toString(),
+                cloudSha256 = actualHash,
+                cloudFilename = item.filename
+            )
+        }
+
+        // Files have all been installed and verified. Now update the local
+        // lyrics rows and cloud baseline without touching the media columns.
+        dao.replaceLyricsForTrack(trackId, installedEntries)
+
+        val track = dao.getTrackById(trackId)
+            ?: error("Track disappeared during lyrics installation.")
+
+        dao.updateTrack(
+            track.copy(
+                cloudLyricsJson = json.encodeToString(desired)
+            )
+        )
+
+        // Remove obsolete local lyrics files only after the database update.
+        for (old in existing.values) {
+            if (old.localFilePath !in retainedPaths) {
+                runCatching {
+                    resolveLibraryFile(libraryRoot, old.localFilePath).delete()
+                }
+            }
+        }
+
+        return true
+    }
+
+    private suspend fun applyMetadataWithoutTransfer(
+        cloudTrackId: String
+    ) {
+        val track = dao.getTrackByCloudId(cloudTrackId) ?: return
+        if (track.mediaType != "audio") return
+
+        val metadata = dao.getIncomingLyricsMetadata(cloudTrackId) ?: return
+        val desired = json.decodeFromString<List<CloudLyricsMetadata>>(
+            metadata.lyricsJson
+        )
+        val existing = dao.getLyricsForTrack(track.id).associateBy { it.lang }
+
+        // Do not apply metadata that requires a file we do not have yet.
+        for (item in desired) {
+            val old = existing[item.lang] ?: return
+            val file = runCatching {
+                val storage = storageManager.checkStorageAvailability()
+                if (storage !is StorageAvailability.Available) return
+                resolveLibraryFile(storage.libraryRootDir, old.localFilePath)
+            }.getOrNull() ?: return
+
+            if (!file.isFile) return
+            if (!hashingService.computeSha256(file)
+                    .equals(item.sha256, ignoreCase = true)
+            ) return
+        }
+
+        val storage = storageManager.checkStorageAvailability()
+        if (storage !is StorageAvailability.Available) return
+
+        val rows = desired.map { item ->
+            val old = existing.getValue(item.lang)
+            old.copy(
+                filename = item.filename,
+                cloudSha256 = item.sha256,
+                cloudFilename = item.filename,
+                updatedAt = Instant.now().toString()
+            )
+        }
+
+        dao.replaceLyricsForTrack(track.id, rows)
+        dao.updateTrack(track.copy(cloudLyricsJson = metadata.lyricsJson))
+
+        for (old in existing.values) {
+            if (desired.none { it.lang == old.lang }) {
+                runCatching {
+                    resolveLibraryFile(storage.libraryRootDir, old.localFilePath).delete()
+                }
+            }
+        }
+    }
+
+    private suspend fun acknowledge(
+        transfer: IncomingLyricsTransferEntity
+    ) {
+        val staged = json.decodeFromString<List<IncomingStagedLyricsFile>>(
+            transfer.stagedFilesJson
+        )
+
+        val response = api.acknowledgeTransfer(
+            transferId = transfer.transferId,
+            files = staged.map {
+                TransferAckFile(
+                    name = it.name,
+                    sha256 = it.sha256
+                )
+            },
+            accessToken = obtainAccessToken()
+        )
+
+        require(response.status == "delivered") {
+            "Cloud service did not mark the lyrics transfer delivered."
+        }
+
+        saveState(
+            transfer,
+            STATE_ACKNOWLEDGED,
+            transfer.stagedFilesJson,
+            null
+        )
+
+        val storage = storageManager.checkStorageAvailability()
+        if (storage is StorageAvailability.Available) {
+            runCatching {
+                resolveStagingFile(
+                    storage.stagingRootDir,
+                    "incoming_lyrics/${transfer.transferId}"
+                ).deleteRecursively()
+            }
+        }
+    }
+
+    private suspend fun obtainAccessToken(): String {
+        return when (val result = authRepository.refreshAccessToken()) {
+            is RefreshOutcome.Refreshed -> result.accessToken
+            is RefreshOutcome.TransientFailure -> throw result.error
+            RefreshOutcome.SessionDead ->
+                throw IllegalStateException("Tablet session has expired.")
+            RefreshOutcome.DeviceDeleted ->
+                throw IllegalStateException("This tablet has been removed.")
+        }
+    }
+
+    private suspend fun saveState(
+        transfer: IncomingLyricsTransferEntity,
+        state: String,
+        stagedFilesJson: String,
+        error: String?
+    ) {
+        dao.updateIncomingLyricsTransfer(
+            transferId = transfer.transferId,
+            state = state,
+            stagedFilesJson = stagedFilesJson,
+            lastError = error,
+            updatedAt = Instant.now().toString()
+        )
+    }
+
+    private fun resolveStagingFile(
+        stagingRoot: File,
+        relativePath: String
+    ): File {
+        val root = stagingRoot.canonicalFile
+        val file = File(root, relativePath).canonicalFile
+        require(file.toPath().startsWith(root.toPath())) {
+            "Staging path escapes its root."
+        }
+        return file
+    }
+
+    private fun resolveLibraryFile(
+        libraryRoot: File,
+        relativePath: String
+    ): File {
+        require(relativePath.startsWith("library/")) {
+            "Invalid local lyrics path."
+        }
+
+        val root = libraryRoot.canonicalFile
+        val file = File(
+            root,
+            relativePath.removePrefix("library/")
+        ).canonicalFile
+
+        require(file.toPath().startsWith(root.toPath())) {
+            "Lyrics path escapes the library."
+        }
+        return file
+    }
+
+    private fun installAtomically(
+        source: File,
+        target: File
+    ) {
+        require(source.isFile) {
+            "Staged lyrics file is missing."
+        }
+
+        val parent = target.parentFile
+            ?: error("Lyrics target has no parent directory.")
+
+        require(parent.exists() || parent.mkdirs()) {
+            "Could not create lyrics directory."
+        }
+
+        val replacement = File(parent, "${target.name}.incoming")
+        val backup = File(parent, "${target.name}.backup")
+
+        source.copyTo(replacement, overwrite = true)
+
+        if (!hashingService.computeSha256(replacement)
+                .equals(hashingService.computeSha256(source), ignoreCase = true)
+        ) {
+            replacement.delete()
+            error("Staged lyrics copy verification failed.")
+        }
+
+        if (backup.exists()) backup.delete()
+
+        val hadOriginal = target.exists()
+        if (hadOriginal && !target.renameTo(backup)) {
+            replacement.delete()
+            error("Could not preserve the previous lyrics file.")
+        }
+
+        if (!replacement.renameTo(target)) {
+            if (hadOriginal) backup.renameTo(target)
+            replacement.delete()
+            error("Could not install the new lyrics file.")
+        }
+
+        backup.delete()
+    }
+
+    private fun isSafeLyricsFilename(name: String): Boolean {
+        return name.length <= 120 &&
+                name.matches(Regex("[A-Za-z0-9][A-Za-z0-9 _.-]*\\.(txt|md)", RegexOption.IGNORE_CASE)) &&
+                !name.contains("..")
+    }
+
+    companion object {
+        private const val STATE_RECEIVED = "RECEIVED"
+        private const val STATE_DOWNLOADING = "DOWNLOADING"
+        private const val STATE_STAGED = "STAGED"
+        private const val STATE_WAITING_FOR_METADATA = "WAITING_FOR_METADATA"
+        private const val STATE_ACK_PENDING = "ACK_PENDING"
+        private const val STATE_ACKNOWLEDGED = "ACKNOWLEDGED"
+        private const val STATE_FAILED = "FAILED"
+
+        private const val MAX_LYRICS_BYTES = 9L * 1024L * 1024L
+        private val SHA256_REGEX = Regex("^[a-fA-F0-9]{64}$")
+    }
+}

@@ -87,12 +87,23 @@ data class SyncPushResult(
 )
 
 @Serializable
+@Serializable
 data class SyncPullOperation(
     val seq: Long,
     val type: String,
-    val payload: JsonObject
-)
+    val payload: JsonObject,
 
+    @SerialName("op_id")
+    val opId: String? = null,
+
+    val origin: String? = null,
+
+    @SerialName("target_id")
+    val targetId: String? = null,
+
+    @SerialName("applied_at")
+    val appliedAt: String? = null
+)
 @Serializable
 data class SyncPullResponse(
     val operations: List<SyncPullOperation>,
@@ -100,4 +111,54 @@ data class SyncPullResponse(
     val currentRevision: Long,
     @SerialName("has_more")
     val hasMore: Boolean
+)
+
+@Serializable
+data class TransferDownloadUrlsResponse(
+    @SerialName("transfer_id")
+    val transferId: String,
+
+    @SerialName("track_id")
+    val trackId: String,
+
+    val purpose: String,
+    val urls: List<TransferDownloadUrl>,
+
+    @SerialName("next_cursor")
+    val nextCursor: Int? = null
+)
+
+@Serializable
+data class TransferDownloadUrl(
+    @SerialName("file_name")
+    val fileName: String,
+
+    val n: Int,
+
+    @SerialName("size_bytes")
+    val sizeBytes: Long,
+
+    val sha256: String,
+    val url: String,
+
+    @SerialName("expires_in")
+    val expiresIn: Int
+)
+
+@Serializable
+data class TransferAckRequest(
+    val files: List<TransferAckFile>
+)
+
+@Serializable
+data class TransferAckFile(
+    val name: String,
+    val sha256: String
+)
+
+@Serializable
+data class TransferAckResponse(
+    @SerialName("transfer_id")
+    val transferId: String,
+    val status: String
 )

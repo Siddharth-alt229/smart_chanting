@@ -30,6 +30,79 @@ class CloudMediaApiClient(
         encodeDefaults = true
     }
 
+    suspend fun getTransferDownloadUrls(
+        transferId: String,
+        cursor: Int?,
+        accessToken: String
+    ): TransferDownloadUrlsResponse {
+        val cursorQuery = cursor?.let { "?cursor=$it" } ?: ""
+
+        val request = Request.Builder()
+            .url("$baseUrl/tab/transfers/$transferId/urls$cursorQuery")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+
+        return executeJson(request)
+    }
+
+    suspend fun acknowledgeTransfer(
+        transferId: String,
+        files: List<TransferAckFile>,
+        accessToken: String
+    ): TransferAckResponse {
+        val body = json.encodeToString(TransferAckRequest(files))
+
+        val request = Request.Builder()
+            .url("$baseUrl/tab/transfers/$transferId/ack")
+            .header("Authorization", "Bearer $accessToken")
+            .post(body.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        return executeJson(request)
+    }
+
+    /**
+     * Downloads a signed Cloudinary URL directly to a staging file.
+     * The caller is responsible for checking the expected size and SHA-256.
+     */
+    suspend fun downloadSignedFile(
+        url: String,
+        destination: File
+    ) = withContext(Dispatchers.IO) {
+        require(url.startsWith("https://")) {
+            "Signed download URL must use HTTPS."
+        }
+
+        destination.parentFile?.let { parent ->
+            require(parent.exists() || parent.mkdirs()) {
+                "Could not create download staging directory."
+            }
+        }
+
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw CloudApiException(
+                    response.code,
+                    response.body.string()
+                )
+            }
+
+            val body = response.body
+            destination.outputStream().buffered().use { output ->
+                body.byteStream().use { input ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            }
+        }
+    }
+
     suspend fun createLyricsTransfer(
         trackId: String,
         files: List<LyricsTransferFileRequest>,

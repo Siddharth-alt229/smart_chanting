@@ -17,6 +17,7 @@ import com.smartchanting.tab.data.sync.TabletSyncEngine
 import com.smartchanting.tab.media.id.UuidV4IdGenerator
 import com.smartchanting.tab.media.storage.HashingService
 import com.smartchanting.tab.media.storage.MediaStorageManager
+import com.smartchanting.tab.data.sync.IncomingLyricsTransferCoordinator
 
 class SmartChantingApp : Application() {
 
@@ -30,6 +31,10 @@ class SmartChantingApp : Application() {
         private set
 
     lateinit var lyricsTransferCoordinator: LyricsTransferCoordinator
+        private set
+
+    lateinit var incomingLyricsTransferCoordinator:
+            IncomingLyricsTransferCoordinator
         private set
 
     lateinit var syncEngine: TabletSyncEngine
@@ -71,12 +76,22 @@ class SmartChantingApp : Application() {
             idGenerator = idGenerator
         )
 
+        incomingLyricsTransferCoordinator = IncomingLyricsTransferCoordinator(
+            dao = mediaDao,
+            storageManager = storageManager,
+            hashingService = hashingService,
+            api = cloudApi,
+            authRepository = authRepository,
+            idGenerator = idGenerator
+        )
+
         syncEngine = TabletSyncEngine(
             dao = mediaDao,
             outbox = outbox,
             api = cloudApi,
             authRepository = authRepository,
-            lyricsCoordinator = lyricsTransferCoordinator
+            lyricsCoordinator = lyricsTransferCoordinator,
+            incomingLyricsCoordinator = incomingLyricsTransferCoordinator
         )
     }
 

@@ -33,7 +33,8 @@ class TabletSyncEngine(
     private val outbox: SyncOutboxSink,
     private val api: CloudMediaApiClient,
     private val authRepository: AuthRepository,
-    private val lyricsCoordinator: LyricsTransferCoordinator
+    private val lyricsCoordinator: LyricsTransferCoordinator,
+    private val incomingLyricsCoordinator: IncomingLyricsTransferCoordinator
 ) {
     private val mutex = Mutex()
 
@@ -42,13 +43,62 @@ class TabletSyncEngine(
         encodeDefaults = true
     }
 
+    private suspend fun pullCloudOperations() {
+        var cursor = dao.getSyncState()?.lastCommittedSyncSeq ?: 0L
+
+        while (true) {
+            val response = pullWithAuthRetry(cursor)
+
+            for (operation in response.operations.sortedBy { it.seq }) {
+                if (operation.seq <= cursor) continue
+
+                when (operation.type) {
+                    "track.update" -> {
+                        val cloudTrackId = operation.targetId
+                            ?: error("track.update has no target_id.")
+
+                        incomingLyricsCoordinator.onTrackUpdate(
+                            cloudTrackId = cloudTrackId,
+                            payload = operation.payload
+                        )
+                    }
+
+                    "transfer.ready" -> {
+                        incomingLyricsCoordinator.onTransferReady(
+                            operation.payload
+                        )
+                    }
+                }
+
+                // Advance only after the operation has been safely persisted
+                // or processed. A failure leaves it eligible for replay.
+                outbox.applyCloudSyncSequence(operation.seq)
+                cursor = operation.seq
+            }
+
+            if (!response.hasMore) {
+                outbox.applyCloudSyncSequence(
+                    maxOf(cursor, response.currentRevision)
+                )
+                break
+            }
+
+            if (response.operations.isEmpty()) {
+                error("Cloud sync reported more operations but returned an empty page.")
+            }
+        }
+
+        incomingLyricsCoordinator.recoverPendingTransfers()
+    }
+
     suspend fun syncNow(): SyncRunResult =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val preparationErrors = mutableListOf<String>()
-
+                pullCloudOperations()
                 // Recover unfinished lyrics jobs and detect local lyrics
                 // changes on tracks already registered in the cloud.
+
                 for (track in dao.getRegisteredAudioTracks()) {
                     try {
                         lyricsCoordinator.syncTrack(track.id)
@@ -256,6 +306,21 @@ class TabletSyncEngine(
             else -> {
                 outbox.confirmOperation(result.opId)
             }
+        }
+    }
+
+    private suspend fun pullWithAuthRetry(
+        since: Long
+    ): SyncPullResponse {
+        val token = obtainAccessToken(force = false)
+
+        return try {
+            api.pullOperations(since, token)
+        } catch (error: CloudApiException) {
+            if (error.statusCode != 401) throw error
+
+            val refreshedToken = obtainAccessToken(force = true)
+            api.pullOperations(since, refreshedToken)
         }
     }
 
