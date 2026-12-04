@@ -19,6 +19,7 @@ export interface TransferFile {
   size_bytes: number;
   sha256: string;
   parts: TransferPart[];
+  part_count: number;
 }
 
 export interface TransferDoc extends Document {
@@ -53,6 +54,12 @@ const FileSchema = new Schema<TransferFile>(
       required: true,
       lowercase: true,
       match: /^[a-f0-9]{64}$/,
+    },
+    part_count: {
+      type: Number,
+      required: true,
+      min: 1,
+      max: 300,
     },
     parts: { type: [PartSchema], default: [] },
   },

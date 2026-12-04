@@ -497,6 +497,17 @@ export function createTabSyncRouter(
       throw new AppError(400, "VALIDATION_FAILED", "Invalid transfer acknowledgement");
     }
 
+    if (
+      files.length !== transfer.files.length ||
+      new Set(files.map((entry: any) => entry?.name)).size !== files.length
+    ) {
+      throw new AppError(
+        422,
+        "VALIDATION_FAILED",
+        "Acknowledgement must contain exactly one entry per transfer file",
+      );
+    }
+
     const transfer = await TransferModel.findOne({
       _id: transferId,
       device_id: deviceId,
@@ -523,8 +534,23 @@ export function createTabSyncRouter(
     }).exec();
     if (!track) throw new AppError(404, "NOT_FOUND", "Track no longer exists");
 
-    if (track.sha256 !== String(files.find((entry: any) => entry?.name === track.format)?.sha256 ?? track.sha256).toLowerCase()) {
-      throw new AppError(422, "VALIDATION_FAILED", "Main media checksum does not match");
+    const mainFileName =
+      track.media_type === "video" ? "video.mp4" : `audio.${track.format}`;
+
+    const mainFileAck = files.find(
+      (entry: any) => entry?.name === mainFileName,
+    );
+
+    if (
+      !mainFileAck ||
+      typeof mainFileAck.sha256 !== "string" ||
+      track.sha256 !== mainFileAck.sha256.toLowerCase()
+    ) {
+      throw new AppError(
+        422,
+        "VALIDATION_FAILED",
+        "Main media checksum does not match",
+      );
     }
 
     const session = await mongoose.startSession();

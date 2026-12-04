@@ -259,58 +259,81 @@ export function createMediaRouter(config: AppConfig): Router {
   );
 
   // POST /devices/:id/albums
+
+  // POST /devices/:id/albums
   router.post(
     "/:id/albums",
     requireDeviceRole("admin", "id"),
     asyncHandler(async (req, res) => {
       const deviceId = String(req.params.id);
       const actorUserId = String(req.auth!.user._id);
+      assertObjectId(deviceId, "id");
+
       const name = cleanTitle(req.body?.name);
-      const description = typeof req.body?.description === "string"
-        ? req.body.description.trim()
-        : "";
       const mediaType = req.body?.media_type;
       const trackIds = req.body?.track_ids ?? [];
 
       if (mediaType !== "audio" && mediaType !== "video") {
         throw new AppError(400, "VALIDATION_FAILED", "media_type must be audio or video");
       }
+
       if (
         !Array.isArray(trackIds) ||
         trackIds.length > 1000 ||
-        trackIds.some((id: unknown) => typeof id !== "string" || !Types.ObjectId.isValid(id))
+        trackIds.some((id: unknown) =>
+          typeof id !== "string" || !Types.ObjectId.isValid(id)
+        )
       ) {
         throw new AppError(400, "VALIDATION_FAILED", "Invalid track_ids");
       }
 
-      const uniqueIds = [...new Set(trackIds as string[])];
-      const tracks = uniqueIds.length
-        ? await TrackModel.find({
-            _id: { $in: uniqueIds },
-            device_id: deviceId,
-            media_type: mediaType,
-            deleted_at: null,
-          }).exec()
-        : [];
-
-      if (tracks.length !== uniqueIds.length) {
-        throw new AppError(400, "VALIDATION_FAILED", "All album tracks must exist on this device and match its media_type");
+      if (
+        req.body?.description !== undefined &&
+        (typeof req.body.description !== "string" ||
+          req.body.description.length > 1000)
+      ) {
+        throw new AppError(400, "VALIDATION_FAILED", "Invalid description");
       }
 
-      const album = await AlbumModel.create({
-        device_id: new Types.ObjectId(deviceId),
-        name,
-        description,
-        media_type: mediaType,
-        track_ids: uniqueIds.map((id) => new Types.ObjectId(id)),
-        revision: 1,
-        created_by: new Types.ObjectId(actorUserId),
-        deleted_at: null,
-      });
+      const description = (req.body?.description ?? "").trim();
+      const uniqueIds = [...new Set(trackIds as string[])];
 
       const session = await mongoose.startSession();
+      let createdAlbum!: Awaited<ReturnType<typeof AlbumModel.create>>[number];
+
       try {
         await session.withTransaction(async () => {
+          const tracks = uniqueIds.length
+            ? await TrackModel.find({
+                _id: { $in: uniqueIds },
+                device_id: deviceId,
+                media_type: mediaType,
+                deleted_at: null,
+              }).session(session).exec()
+            : [];
+
+          if (tracks.length !== uniqueIds.length) {
+            throw new AppError(
+              400,
+              "VALIDATION_FAILED",
+              "All album tracks must belong to this device and match its media_type",
+            );
+          }
+
+          const [album] = await AlbumModel.create(
+            [{
+              device_id: new Types.ObjectId(deviceId),
+              name,
+              description,
+              media_type: mediaType,
+              track_ids: uniqueIds.map((id) => new Types.ObjectId(id)),
+              revision: 1,
+              created_by: new Types.ObjectId(actorUserId),
+              deleted_at: null,
+            }],
+            { session },
+          );
+
           await writeWebSyncOp(
             deviceId,
             actorUserId,
@@ -325,21 +348,26 @@ export function createMediaRouter(config: AppConfig): Router {
             },
             session,
           );
+
+          createdAlbum = album;
         });
       } finally {
         await session.endSession();
       }
 
       res.status(201).json({
-        id: String(album._id),
-        name: album.name,
-        description: album.description,
-        media_type: album.media_type,
-        track_ids: album.track_ids.map(String),
-        revision: album.revision,
+        id: String(createdAlbum._id),
+        name: createdAlbum.name,
+        description: createdAlbum.description,
+        media_type: createdAlbum.media_type,
+        track_ids: createdAlbum.track_ids.map(String),
+        revision: createdAlbum.revision,
       });
     }),
   );
+
+
+  // PATCH /devices/:id/albums/:albumId
 
   // PATCH /devices/:id/albums/:albumId
   router.patch(
@@ -349,68 +377,111 @@ export function createMediaRouter(config: AppConfig): Router {
       const deviceId = String(req.params.id);
       const albumId = String(req.params.albumId);
       const actorUserId = String(req.auth!.user._id);
+
       assertObjectId(deviceId, "id");
       assertObjectId(albumId, "albumId");
 
-      const album = await AlbumModel.findOne({
-        _id: albumId,
-        device_id: deviceId,
-        deleted_at: null,
-      }).exec();
-      if (!album) throw new AppError(404, "NOT_FOUND", "Album not found");
-
       const allowed = new Set(["name", "description", "track_ids"]);
+
       for (const key of Object.keys(req.body ?? {})) {
         if (!allowed.has(key)) {
-          throw new AppError(400, "VALIDATION_FAILED", `Unsupported album field: ${key}`);
+          throw new AppError(
+            400,
+            "VALIDATION_FAILED",
+            `Unsupported album field: ${key}`,
+          );
         }
       }
-
-      const payload: Record<string, unknown> = {};
-      if (Object.hasOwn(req.body ?? {}, "name")) {
-        album.name = cleanTitle(req.body.name);
-        payload.name = album.name;
-      }
-      if (Object.hasOwn(req.body ?? {}, "description")) {
-        if (typeof req.body.description !== "string" || req.body.description.length > 1000) {
-          throw new AppError(400, "VALIDATION_FAILED", "Invalid description");
-        }
-        album.description = req.body.description.trim();
-        payload.description = album.description;
-      }
-      if (Object.hasOwn(req.body ?? {}, "track_ids")) {
-        const ids = req.body.track_ids;
-        if (
-          !Array.isArray(ids) ||
-          ids.length > 1000 ||
-          ids.some((id: unknown) => typeof id !== "string" || !Types.ObjectId.isValid(id))
-        ) {
-          throw new AppError(400, "VALIDATION_FAILED", "Invalid track_ids");
-        }
-        const uniqueIds = [...new Set(ids as string[])];
-        const count = await TrackModel.countDocuments({
-          _id: { $in: uniqueIds },
-          device_id: deviceId,
-          media_type: album.media_type,
-          deleted_at: null,
-        }).exec();
-        if (count !== uniqueIds.length) {
-          throw new AppError(400, "VALIDATION_FAILED", "Album tracks must belong to this device and media_type");
-        }
-        album.track_ids = uniqueIds.map((id) => new Types.ObjectId(id));
-        payload.track_ids = uniqueIds;
-      }
-
-      if (Object.keys(payload).length === 0) {
-        throw new AppError(400, "VALIDATION_FAILED", "No editable fields supplied");
-      }
-
-      album.revision += 1;
-      await album.save();
 
       const session = await mongoose.startSession();
+
       try {
         await session.withTransaction(async () => {
+          const album = await AlbumModel.findOne({
+            _id: albumId,
+            device_id: deviceId,
+            deleted_at: null,
+          }).session(session).exec();
+
+          if (!album) {
+            throw new AppError(404, "NOT_FOUND", "Album not found");
+          }
+
+          const payload: Record<string, unknown> = {};
+
+          if (Object.hasOwn(req.body ?? {}, "name")) {
+            album.name = cleanTitle(req.body.name);
+            payload.name = album.name;
+          }
+
+          if (Object.hasOwn(req.body ?? {}, "description")) {
+            if (
+              typeof req.body.description !== "string" ||
+              req.body.description.length > 1000
+            ) {
+              throw new AppError(
+                400,
+                "VALIDATION_FAILED",
+                "Invalid description",
+              );
+            }
+
+            album.description = req.body.description.trim();
+            payload.description = album.description;
+          }
+
+          if (Object.hasOwn(req.body ?? {}, "track_ids")) {
+            const ids = req.body.track_ids;
+
+            if (
+              !Array.isArray(ids) ||
+              ids.length > 1000 ||
+              ids.some((id: unknown) =>
+                typeof id !== "string" || !Types.ObjectId.isValid(id)
+              )
+            ) {
+              throw new AppError(
+                400,
+                "VALIDATION_FAILED",
+                "Invalid track_ids",
+              );
+            }
+
+            const uniqueIds = [...new Set(ids as string[])];
+
+            const count = await TrackModel.countDocuments({
+              _id: { $in: uniqueIds },
+              device_id: deviceId,
+              media_type: album.media_type,
+              deleted_at: null,
+            }).session(session).exec();
+
+            if (count !== uniqueIds.length) {
+              throw new AppError(
+                400,
+                "VALIDATION_FAILED",
+                "Album tracks must belong to this device and media_type",
+              );
+            }
+
+            album.track_ids = uniqueIds.map(
+              (id) => new Types.ObjectId(id),
+            );
+
+            payload.track_ids = uniqueIds;
+          }
+
+          if (Object.keys(payload).length === 0) {
+            throw new AppError(
+              400,
+              "VALIDATION_FAILED",
+              "No editable fields supplied",
+            );
+          }
+
+          album.revision += 1;
+          await album.save({ session });
+
           await writeWebSyncOp(
             deviceId,
             actorUserId,
@@ -424,16 +495,28 @@ export function createMediaRouter(config: AppConfig): Router {
         await session.endSession();
       }
 
+      const updated = await AlbumModel.findOne({
+        _id: albumId,
+        device_id: deviceId,
+      }).exec();
+
+      if (!updated) {
+        throw new AppError(404, "NOT_FOUND", "Album not found");
+      }
+
       res.json({
         id: albumId,
-        name: album.name,
-        description: album.description,
-        media_type: album.media_type,
-        track_ids: album.track_ids.map(String),
-        revision: album.revision,
+        name: updated.name,
+        description: updated.description,
+        media_type: updated.media_type,
+        track_ids: updated.track_ids.map(String),
+        revision: updated.revision,
       });
     }),
   );
+
+
+  // DELETE /devices/:id/albums/:albumId
 
   // DELETE /devices/:id/albums/:albumId
   router.delete(
@@ -443,29 +526,39 @@ export function createMediaRouter(config: AppConfig): Router {
       const deviceId = String(req.params.id);
       const albumId = String(req.params.albumId);
       const actorUserId = String(req.auth!.user._id);
+
+      assertObjectId(deviceId, "id");
       assertObjectId(albumId, "albumId");
 
-      const album = await AlbumModel.findOne({
-        _id: albumId,
-        device_id: deviceId,
-        deleted_at: null,
-      }).exec();
-      if (!album) throw new AppError(404, "NOT_FOUND", "Album not found");
-
       const now = new Date();
-      album.deleted_at = now;
-      album.revision += 1;
-      await album.save();
-
       const session = await mongoose.startSession();
+
       try {
         await session.withTransaction(async () => {
+          const album = await AlbumModel.findOne({
+            _id: albumId,
+            device_id: deviceId,
+            deleted_at: null,
+          }).session(session).exec();
+
+          if (!album) {
+            throw new AppError(404, "NOT_FOUND", "Album not found");
+          }
+
+          album.deleted_at = now;
+          album.revision += 1;
+
+          await album.save({ session });
+
           await writeWebSyncOp(
             deviceId,
             actorUserId,
             "album.delete",
             albumId,
-            { deleted_at: now.toISOString(), revision: album.revision },
+            {
+              deleted_at: now.toISOString(),
+              revision: album.revision,
+            },
             session,
           );
         });
@@ -476,6 +569,7 @@ export function createMediaRouter(config: AppConfig): Router {
       res.json({ id: albumId, deleted: true });
     }),
   );
+
 
   // POST /devices/:id/transfers
   // Creates the cloud track registry entry and a seven-day upload transfer.
@@ -637,6 +731,7 @@ export function createMediaRouter(config: AppConfig): Router {
                 name: file.name,
                 size_bytes: file.size_bytes,
                 sha256: file.sha256.toLowerCase(),
+                part_count: file.part_count,
                 parts: [],
               })),
               size_bytes: fileTotal,
@@ -721,7 +816,7 @@ export function createMediaRouter(config: AppConfig): Router {
         }
 
         const file = transfer.files.find((entry) => entry.name === part.file_name);
-        if (!file || part.n >= 300) {
+        if (!file || part.n >= file.part_count) {
           throw new AppError(400, "VALIDATION_FAILED", "Unknown file or part number");
         }
 
@@ -786,7 +881,7 @@ export function createMediaRouter(config: AppConfig): Router {
       for (const file of transfer.files) {
         const ordered = [...file.parts].sort((a, b) => a.n - b.n);
         if (
-          ordered.length === 0 ||
+          ordered.length !== file.part_count ||
           ordered.some((part, index) => part.n !== index) ||
           ordered.reduce((sum, part) => sum + part.size_bytes, 0) !== file.size_bytes
         ) {
