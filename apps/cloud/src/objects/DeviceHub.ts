@@ -361,8 +361,15 @@ export class DeviceHub extends DurableObject<Env> {
       throw error;
     }
 
-    const latestConnection =
-      await this.ctx.storage.get<ConnectionRecord>("connection");
+    let latestConnection: ConnectionRecord | undefined;
+
+    try {
+      latestConnection =
+        await this.ctx.storage.get<ConnectionRecord>("connection");
+    } catch (error) {
+      this.reservingCommandIds.delete(commandId);
+      throw error;
+    }
 
     const latestSocket =
       latestConnection?.connectionId === connection.connectionId &&
@@ -384,7 +391,7 @@ export class DeviceHub extends DurableObject<Env> {
         },
       });
     }
-    
+
     const command = {
       kind: "command",
       seq,
@@ -485,6 +492,20 @@ export class DeviceHub extends DurableObject<Env> {
           details: {},
         },
       });
+    }
+
+    const currentConnection =
+      await this.ctx.storage.get<ConnectionRecord>("connection");
+
+    if (
+      currentConnection &&
+      (
+        deviceDeleted ||
+        noLiveSession ||
+        currentConnection.sessionId === sessionId
+      )
+    ) {
+      await this.ctx.storage.delete("connection");
     }
 
     for (const ws of this.ctx.getWebSockets()) {
