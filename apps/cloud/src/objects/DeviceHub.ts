@@ -494,19 +494,21 @@ export class DeviceHub extends DurableObject<Env> {
       });
     }
 
-    const currentConnection =
-      await this.ctx.storage.get<ConnectionRecord>("connection");
+    await this.ctx.storage.transaction(async (txn) => {
+      const currentConnection =
+        await txn.get<ConnectionRecord>("connection");
 
-    if (
-      currentConnection &&
-      (
-        deviceDeleted ||
-        noLiveSession ||
-        currentConnection.sessionId === sessionId
-      )
-    ) {
-      await this.ctx.storage.delete("connection");
-    }
+      if (
+        currentConnection &&
+        (
+          deviceDeleted ||
+          noLiveSession ||
+          currentConnection.sessionId === sessionId
+        )
+      ) {
+        await txn.delete("connection");
+      }
+    });
 
     for (const ws of this.ctx.getWebSockets()) {
       const attachment =
@@ -738,13 +740,14 @@ export class DeviceHub extends DurableObject<Env> {
 
     if (!attachment) return;
 
-    const current =
-      await this.ctx.storage.get<ConnectionRecord>("connection");
+    await this.ctx.storage.transaction(async (txn) => {
+      const current =
+        await txn.get<ConnectionRecord>("connection");
 
-    // Compare the unique connection ID, not just the session ID.
-    if (current?.connectionId === attachment.connectionId) {
-      await this.ctx.storage.delete("connection");
-    }
+      if (current?.connectionId === attachment.connectionId) {
+        await txn.delete("connection");
+      }
+    });
   }
 
   webSocketError(ws: WebSocket): void {
@@ -758,14 +761,16 @@ export class DeviceHub extends DurableObject<Env> {
   private async updateConnectionHello(
     attachment: ConnectionAttachment,
   ): Promise<void> {
-    const current =
-      await this.ctx.storage.get<ConnectionRecord>("connection");
+    await this.ctx.storage.transaction(async (txn) => {
+      const current =
+        await txn.get<ConnectionRecord>("connection");
 
-    if (current?.connectionId !== attachment.connectionId) return;
+      if (current?.connectionId !== attachment.connectionId) return;
 
-    await this.ctx.storage.put("connection", {
-      ...current,
-      helloReceived: true,
+      await txn.put("connection", {
+        ...current,
+        helloReceived: true,
+      });
     });
   }
 
