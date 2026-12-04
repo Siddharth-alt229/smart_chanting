@@ -6,6 +6,8 @@ import com.smartchanting.tab.audio.VolumeController
 import com.smartchanting.tab.audio.VolumeSnapshot
 import com.smartchanting.tab.data.AuthRepository
 import com.smartchanting.tab.data.RefreshOutcome
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,6 +49,15 @@ class HubSocket(
     private var activeWebSocket: WebSocket? = null
 
     @Volatile
+    private var helloSentForCurrentSocket: Boolean = false
+
+    @Volatile
+    private var lastReportedStep: Int? = null
+
+    @Volatile
+    private var stabilityProvedForCurrentSocket: Boolean = false
+
+    @Volatile
     private var lastPongReceivedAtMs: Long = 0L
 
     @Volatile
@@ -68,15 +79,19 @@ class HubSocket(
                 volumeObserverJob?.cancel()
                 volumeObserverJob = launch {
                     volumeController.volumeChanges.collect { snapshot ->
-                        if (started && activeWebSocket != null) {
-                            sendStatusFrame(snapshot)
+                        if (started && activeWebSocket != null && helloSentForCurrentSocket) {
+                            sendStatusIfStepChanged(snapshot)
                         }
                     }
                 }
 
                 connectionLoopJob?.cancel()
                 connectionLoopJob = launch {
-                    runConnectionLoop()
+                    try {
+                        runConnectionLoop()
+                    } finally {
+                        closeCurrentSocket("Connection loop ended")
+                    }
                 }
             }
         }
@@ -99,132 +114,129 @@ class HubSocket(
         }
     }
 
-    fun sendStatusNow(snapshot: VolumeSnapshot = volumeController.readSnapshot()) {
-        scope.launch {
-            if (!started) return@launch
-            sendStatusFrame(snapshot)
-        }
-    }
-
     private suspend fun runConnectionLoop() {
-        while (started && scope.isActive) {
-            val tokenOutcome = authRepository.refreshAccessToken(force = false)
-            val accessToken = when (tokenOutcome) {
-                is RefreshOutcome.Refreshed -> tokenOutcome.accessToken
-                is RefreshOutcome.SessionDead -> {
-                    Log.w(TAG, "Session dead before socket connect -> Locked")
-                    authRepository.clearLocalState()
-                    stop()
-                    return
+        try {
+            while (started && scope.isActive) {
+                val tokenOutcome = authRepository.refreshAccessToken(force = false)
+                val accessToken = when (tokenOutcome) {
+                    is RefreshOutcome.Refreshed -> tokenOutcome.accessToken
+                    is RefreshOutcome.SessionDead -> {
+                        Log.w(TAG, "Session dead before socket connect -> Locked")
+                        authRepository.clearLocalState()
+                        stop()
+                        return
+                    }
+                    is RefreshOutcome.DeviceDeleted -> {
+                        Log.w(TAG, "Device deleted before socket connect -> Locked")
+                        authRepository.clearLocalState()
+                        stop()
+                        return
+                    }
+                    is RefreshOutcome.TransientFailure -> {
+                        val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
+                        Log.i(TAG, "Token refresh transient failure; reconnect delay=${delayMs}ms")
+                        delay(delayMs)
+                        continue
+                    }
                 }
-                is RefreshOutcome.DeviceDeleted -> {
-                    Log.w(TAG, "Device deleted before socket connect -> Locked")
-                    authRepository.clearLocalState()
-                    stop()
-                    return
-                }
-                is RefreshOutcome.TransientFailure -> {
-                    val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
-                    Log.i(TAG, "Token refresh transient failure; reconnect delay=${delayMs}ms")
-                    delay(delayMs)
-                    continue
-                }
-            }
 
-            val connectOutcome = connectOnceAndWaitForClose(accessToken)
-            if (!started || !scope.isActive) break
+                val connectOutcome = connectOnceAndWaitForClose(accessToken)
+                if (!started || !scope.isActive) break
 
-            when (connectOutcome) {
-                is ConnectOutcome.UpgradeRefused -> {
-                    val code = connectOutcome.httpCode
-                    Log.w(TAG, "WebSocket upgrade refused httpCode=$code")
-                    when (code) {
-                        401 -> {
-                            when (val refreshRetry = authRepository.refreshAccessToken(force = true)) {
-                                is RefreshOutcome.Refreshed -> {
-                                    backoffAttempt = 0
-                                    val delayMs = computeBackoffMs(baseSeconds = 1, attempt = 0)
-                                    Log.i(TAG, "Refreshed after 401 upgrade; reconnect delay=${delayMs}ms")
-                                    delay(delayMs)
-                                }
-                                is RefreshOutcome.SessionDead, is RefreshOutcome.DeviceDeleted -> {
-                                    authRepository.clearLocalState()
-                                    stop()
-                                    return
-                                }
-                                is RefreshOutcome.TransientFailure -> {
-                                    val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
-                                    Log.i(TAG, "401 refresh transient failure; reconnect delay=${delayMs}ms")
-                                    delay(delayMs)
+                when (connectOutcome) {
+                    is ConnectOutcome.UpgradeRefused -> {
+                        val code = connectOutcome.httpCode
+                        Log.w(TAG, "WebSocket upgrade refused httpCode=$code")
+                        when (code) {
+                            401 -> {
+                                when (authRepository.refreshAccessToken(force = true)) {
+                                    is RefreshOutcome.Refreshed -> {
+                                        val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
+                                        Log.i(TAG, "Refreshed after 401 upgrade; reconnect delay=${delayMs}ms")
+                                        delay(delayMs)
+                                    }
+                                    is RefreshOutcome.SessionDead, is RefreshOutcome.DeviceDeleted -> {
+                                        authRepository.clearLocalState()
+                                        stop()
+                                        return
+                                    }
+                                    is RefreshOutcome.TransientFailure -> {
+                                        val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
+                                        Log.i(TAG, "401 refresh transient failure; reconnect delay=${delayMs}ms")
+                                        delay(delayMs)
+                                    }
                                 }
                             }
+                            410 -> {
+                                authRepository.refreshAccessToken(force = true)
+                                authRepository.clearLocalState()
+                                stop()
+                                return
+                            }
+                            403 -> {
+                                authRepository.clearLocalState()
+                                stop()
+                                return
+                            }
+                            else -> {
+                                val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
+                                Log.i(TAG, "Upgrade refused code=$code; reconnect delay=${delayMs}ms")
+                                delay(delayMs)
+                            }
                         }
-                        410 -> {
-                            authRepository.refreshAccessToken(force = true)
-                            authRepository.clearLocalState()
-                            stop()
-                            return
-                        }
-                        403 -> {
-                            authRepository.clearLocalState()
-                            stop()
-                            return
-                        }
-                        else -> {
-                            val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
-                            Log.i(TAG, "Upgrade refused code=$code; reconnect delay=${delayMs}ms")
-                            delay(delayMs)
+                    }
+                    is ConnectOutcome.Closed -> {
+                        val closeCode = connectOutcome.closeCode
+                        Log.i(TAG, "WebSocket closed code=$closeCode reason=${connectOutcome.reason}")
+                        when (closeCode) {
+                            4400 -> {
+                                val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
+                                Log.i(TAG, "Close 4400 protocol error; reconnect delay=${delayMs}ms")
+                                delay(delayMs)
+                            }
+                            4401 -> {
+                                when (authRepository.refreshAccessToken(force = true)) {
+                                    is RefreshOutcome.Refreshed -> {
+                                        val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
+                                        Log.i(TAG, "Close 4401 refreshed; reconnect delay=${delayMs}ms")
+                                        delay(delayMs)
+                                    }
+                                    is RefreshOutcome.SessionDead, is RefreshOutcome.DeviceDeleted -> {
+                                        authRepository.clearLocalState()
+                                        stop()
+                                        return
+                                    }
+                                    is RefreshOutcome.TransientFailure -> {
+                                        val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
+                                        Log.i(TAG, "Close 4401 refresh transient; reconnect delay=${delayMs}ms")
+                                        delay(delayMs)
+                                    }
+                                }
+                            }
+                            4409 -> {
+                                val waitMs = 60_000L
+                                Log.i(TAG, "Close 4409 replaced by newer socket; reconnect delay=${waitMs}ms")
+                                delay(waitMs)
+                            }
+                            4410 -> {
+                                authRepository.refreshAccessToken(force = true)
+                                authRepository.clearLocalState()
+                                stop()
+                                return
+                            }
+                            else -> {
+                                val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
+                                Log.i(TAG, "Close code=$closeCode; reconnect delay=${delayMs}ms")
+                                delay(delayMs)
+                            }
                         }
                     }
                 }
-                is ConnectOutcome.Closed -> {
-                    val closeCode = connectOutcome.closeCode
-                    Log.i(TAG, "WebSocket closed code=$closeCode reason=${connectOutcome.reason}")
-                    when (closeCode) {
-                        4400 -> {
-                            val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
-                            Log.i(TAG, "Close 4400 protocol error; reconnect delay=${delayMs}ms")
-                            delay(delayMs)
-                        }
-                        4401 -> {
-                            when (authRepository.refreshAccessToken(force = true)) {
-                                is RefreshOutcome.Refreshed -> {
-                                    backoffAttempt = 0
-                                    val delayMs = computeBackoffMs(baseSeconds = 1, attempt = 0)
-                                    Log.i(TAG, "Close 4401 refreshed; reconnect delay=${delayMs}ms")
-                                    delay(delayMs)
-                                }
-                                is RefreshOutcome.SessionDead, is RefreshOutcome.DeviceDeleted -> {
-                                    authRepository.clearLocalState()
-                                    stop()
-                                    return
-                                }
-                                is RefreshOutcome.TransientFailure -> {
-                                    val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
-                                    Log.i(TAG, "Close 4401 refresh transient; reconnect delay=${delayMs}ms")
-                                    delay(delayMs)
-                                }
-                            }
-                        }
-                        4409 -> {
-                            val waitMs = 60_000L
-                            Log.i(TAG, "Close 4409 replaced by newer socket; reconnect delay=${waitMs}ms")
-                            delay(waitMs)
-                        }
-                        4410 -> {
-                            authRepository.refreshAccessToken(force = true)
-                            authRepository.clearLocalState()
-                            stop()
-                            return
-                        }
-                        else -> {
-                            val delayMs = computeBackoffMs(baseSeconds = 1, attempt = backoffAttempt++)
-                            Log.i(TAG, "Close code=$closeCode; reconnect delay=${delayMs}ms")
-                            delay(delayMs)
-                        }
-                    }
-                }
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            closeCurrentSocket("Connection loop cancelled or exited")
         }
     }
 
@@ -235,7 +247,7 @@ class HubSocket(
             .header("Authorization", "Bearer $accessToken")
             .build()
 
-        val resultDeferred = kotlinx.coroutines.CompletableDeferred<ConnectOutcome>()
+        val resultDeferred = CompletableDeferred<ConnectOutcome>()
 
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -247,22 +259,30 @@ class HubSocket(
                     return
                 }
                 activeWebSocket = webSocket
-                backoffAttempt = 0
-                lastPongReceivedAtMs = System.currentTimeMillis()
+                helloSentForCurrentSocket = false
+                lastReportedStep = null
+                stabilityProvedForCurrentSocket = false
+                lastPongReceivedAtMs = 0L
                 awaitPongDeadlineMs = 0L
                 authRepository.setOnlineStatus(true)
                 Log.i(TAG, "WebSocket connected")
 
                 scope.launch {
-                    sendHelloAndStatus(webSocket)
+                    sendHelloThenInitialStatus(webSocket)
                     startHeartbeatLoop(webSocket)
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (text == "pong") {
-                    lastPongReceivedAtMs = System.currentTimeMillis()
+                    val now = System.currentTimeMillis()
+                    lastPongReceivedAtMs = now
                     awaitPongDeadlineMs = 0L
+                    if (!stabilityProvedForCurrentSocket) {
+                        stabilityProvedForCurrentSocket = true
+                        backoffAttempt = 0
+                        Log.i(TAG, "WebSocket stability proved on first pong; backoff reset")
+                    }
                     return
                 }
                 handleIncomingJson(webSocket, text)
@@ -275,6 +295,7 @@ class HubSocket(
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 heartbeatJob?.cancel()
                 heartbeatJob = null
+                helloSentForCurrentSocket = false
                 if (activeWebSocket === webSocket) {
                     activeWebSocket = null
                 }
@@ -286,6 +307,7 @@ class HubSocket(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 heartbeatJob?.cancel()
                 heartbeatJob = null
+                helloSentForCurrentSocket = false
                 if (activeWebSocket === webSocket) {
                     activeWebSocket = null
                 }
@@ -312,24 +334,32 @@ class HubSocket(
 
         return try {
             resultDeferred.await()
+        } catch (ce: CancellationException) {
+            ws.cancel()
+            throw ce
         } finally {
             heartbeatJob?.cancel()
             heartbeatJob = null
             if (activeWebSocket === ws) {
+                helloSentForCurrentSocket = false
                 activeWebSocket = null
             }
+            ws.close(1000, "Closing connection")
         }
     }
 
-    private suspend fun sendHelloAndStatus(webSocket: WebSocket) {
+    private suspend fun sendHelloThenInitialStatus(webSocket: WebSocket) {
         val hello = HubHelloMessage(
             kind = "hello",
             protocol = 1,
             appVersion = appVersion
         )
-        sendJson(webSocket, json.encodeToString(hello))
+        val helloOk = sendJson(webSocket, json.encodeToString(hello))
+        if (!helloOk) return
+        helloSentForCurrentSocket = true
 
         val snapshot = volumeController.readSnapshot()
+        lastReportedStep = snapshot.volumeStep
         val status = HubStatusMessage(
             kind = "status",
             volume = snapshot.volume,
@@ -340,8 +370,12 @@ class HubSocket(
         sendJson(webSocket, json.encodeToString(status))
     }
 
-    private suspend fun sendStatusFrame(snapshot: VolumeSnapshot) {
+    private suspend fun sendStatusIfStepChanged(snapshot: VolumeSnapshot) {
         val ws = activeWebSocket ?: return
+        if (!helloSentForCurrentSocket) return
+        if (lastReportedStep == snapshot.volumeStep) return
+
+        lastReportedStep = snapshot.volumeStep
         val status = HubStatusMessage(
             kind = "status",
             volume = snapshot.volume,
@@ -359,8 +393,8 @@ class HubSocket(
                 delay(PING_INTERVAL_MS)
                 if (!started || !isActive || activeWebSocket !== webSocket) break
 
-                val sentAt = System.currentTimeMillis()
-                awaitPongDeadlineMs = sentAt + PONG_TIMEOUT_MS
+                val pingSentAt = System.currentTimeMillis()
+                awaitPongDeadlineMs = pingSentAt + PONG_TIMEOUT_MS
                 val sent = sendPlainText(webSocket, "ping")
                 if (!sent) {
                     webSocket.cancel()
@@ -374,6 +408,12 @@ class HubSocket(
                     Log.w(TAG, "Pong timeout after ${PONG_TIMEOUT_MS}ms; forcing reconnect")
                     webSocket.cancel()
                     break
+                }
+
+                val elapsedSincePingMs = (System.currentTimeMillis() - pingSentAt).coerceAtLeast(0L)
+                val remainingInIntervalMs = (PING_INTERVAL_MS - elapsedSincePingMs).coerceAtLeast(0L)
+                if (remainingInIntervalMs > 0L) {
+                    delay(remainingInIntervalMs)
                 }
             }
         }
@@ -421,6 +461,7 @@ class HubSocket(
 
     private fun closeCurrentSocket(reason: String) {
         val ws = activeWebSocket
+        helloSentForCurrentSocket = false
         activeWebSocket = null
         ws?.close(1000, reason)
     }

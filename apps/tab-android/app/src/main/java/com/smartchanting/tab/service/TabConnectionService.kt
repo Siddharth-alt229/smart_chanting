@@ -1,7 +1,5 @@
 package com.smartchanting.tab.service
 
-package com.smartchanting.tab.service
-
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -33,7 +31,6 @@ class TabConnectionService : Service() {
 
     private var volumeController: VolumeController? = null
     private var volumeObserver: ContentObserver? = null
-    private var volumeEmitJob: Job? = null
     private var sessionWatchJob: Job? = null
     private var hubSocket: HubSocket? = null
 
@@ -45,6 +42,16 @@ class TabConnectionService : Service() {
         startForegroundCompat(buildNotification())
 
         val app = application as SmartChantingApp
+        if (app.authRepository.sessionState.value is SessionState.Locked) {
+            if (app.authRepository.hasStoredRefreshToken()) {
+                app.authRepository.restoreCachedSession()
+            }
+            if (app.authRepository.sessionState.value is SessionState.Locked) {
+                stopSelf()
+                return
+            }
+        }
+
         val controller = VolumeController(AndroidMusicVolumeBackend(this))
         val router = CommandRouter(controller)
         val socket = HubSocket(
@@ -57,12 +64,6 @@ class TabConnectionService : Service() {
         volumeController = controller
         hubSocket = socket
         volumeObserver = controller.registerHardwareObserver(this)
-
-        volumeEmitJob = serviceScope.launch {
-            controller.volumeChanges.collect { snapshot ->
-                socket.sendStatusNow(snapshot)
-            }
-        }
 
         socket.start()
 
@@ -79,9 +80,14 @@ class TabConnectionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as SmartChantingApp
         if (app.authRepository.sessionState.value is SessionState.Locked) {
-            hubSocket?.stop()
-            stopSelfResult(startId)
-            return START_NOT_STICKY
+            if (app.authRepository.hasStoredRefreshToken()) {
+                app.authRepository.restoreCachedSession()
+            }
+            if (app.authRepository.sessionState.value is SessionState.Locked) {
+                hubSocket?.stop()
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
         }
         hubSocket?.start()
         return START_STICKY
@@ -89,7 +95,6 @@ class TabConnectionService : Service() {
 
     override fun onDestroy() {
         sessionWatchJob?.cancel()
-        volumeEmitJob?.cancel()
         hubSocket?.stop()
         volumeObserver?.let { obs ->
             volumeController?.unregisterHardwareObserver(this, obs)
