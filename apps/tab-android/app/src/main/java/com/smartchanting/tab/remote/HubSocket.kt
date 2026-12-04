@@ -389,10 +389,8 @@ class HubSocket(
     private fun startHeartbeatLoop(webSocket: WebSocket) {
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
+            delay(PING_INTERVAL_MS)
             while (started && isActive && activeWebSocket === webSocket) {
-                delay(PING_INTERVAL_MS)
-                if (!started || !isActive || activeWebSocket !== webSocket) break
-
                 val pingSentAt = System.currentTimeMillis()
                 awaitPongDeadlineMs = pingSentAt + PONG_TIMEOUT_MS
                 val sent = sendPlainText(webSocket, "ping")
