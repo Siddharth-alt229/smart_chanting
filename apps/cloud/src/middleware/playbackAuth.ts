@@ -76,7 +76,7 @@ export function createPlaybackAuth(
       }
 
       const deviceId = String(req.params.id ?? "");
-      if (!serviceTokenBelongsToDevice(String(device._id), deviceId)) {
+      if (!/^[a-f\d]{24}$/i.test(deviceId)) {
         throw new AppError(400, "VALIDATION_FAILED", "Invalid device id");
       }
 

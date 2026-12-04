@@ -81,6 +81,7 @@ components:
               enum:
                 - VALIDATION_FAILED
                 - UNAUTHENTICATED
+                - DUPLICATE_COMMAND_ID
                 - TOKEN_EXPIRED
                 - FORBIDDEN
                 - NOT_FOUND

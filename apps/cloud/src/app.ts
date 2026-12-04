@@ -37,7 +37,6 @@ export function createApp(
   // Mount playback before the general devices router.
   app.use(
     "/api/v1/devices",
-    authenticate,
     createPlaybackRouter(config, deviceHub, authenticate),
   );
 
