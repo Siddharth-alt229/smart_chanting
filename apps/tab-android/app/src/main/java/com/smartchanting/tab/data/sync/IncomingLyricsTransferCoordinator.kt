@@ -23,6 +23,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
+import com.smartchanting.tab.data.database.IncomingLyricsTransferMetadataEntity
 
 @Serializable
 private data class IncomingStagedLyricsFile(
@@ -67,12 +68,11 @@ class IncomingLyricsTransferCoordinator(
             error("Unsupported incoming transfer purpose: $purpose")
         }
 
-        // A new lyrics transfer must never be paired with metadata
-        // left behind by the previous lyrics update.
-        dao.deleteIncomingLyricsMetadata(cloudTrackId)
+        val existing = dao.getIncomingLyricsTransfer(transferId)
+
+        if (existing?.state == STATE_SUPERSEDED) return
 
         val now = Instant.now().toString()
-        val existing = dao.getIncomingLyricsTransfer(transferId)
 
         dao.upsertIncomingLyricsTransfer(
             existing?.copy(
@@ -87,15 +87,72 @@ class IncomingLyricsTransferCoordinator(
             )
         )
 
-        // The transfer is now durably recorded. A processing failure
-        // must not make the sync operation itself fail.
         try {
             processTransfer(transferId)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // The transfer is already persisted. Recovery will retry it later.
+            // The transfer is persisted. Recovery retries it later.
         }
+    }
+
+    private suspend fun findReusableStagedFile(
+        cloudTrackId: String,
+        currentTransferId: String,
+        fileName: String,
+        sha256: String,
+        stagingRoot: File
+    ): File? {
+        val previousTransfers =
+            dao.getIncomingLyricsTransfersForTrack(cloudTrackId)
+
+        for (previous in previousTransfers) {
+            if (previous.transferId == currentTransferId) continue
+
+            if (previous.state != STATE_SUPERSEDED) continue
+
+            val staged = try {
+                json.decodeFromString<List<IncomingStagedLyricsFile>>(
+                    previous.stagedFilesJson
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                continue
+            }
+
+            val candidate = staged.firstOrNull {
+                it.name == fileName &&
+                        it.sha256.equals(sha256, ignoreCase = true)
+            } ?: continue
+
+            val file = try {
+                resolveStagingFile(
+                    stagingRoot,
+                    candidate.relativePath
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                continue
+            }
+
+            if (!file.isFile) continue
+
+            val actualHash = try {
+                hashingService.computeSha256(file)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                continue
+            }
+
+            if (actualHash.equals(sha256, ignoreCase = true)) {
+                return file
+            }
+        }
+
+        return null
     }
 
     suspend fun onTrackDeleted(cloudTrackId: String) {
@@ -117,7 +174,7 @@ class IncomingLyricsTransferCoordinator(
 
     suspend fun onTrackUpdate(
         cloudTrackId: String,
-        payload: kotlinx.serialization.json.JsonObject
+        payload: JsonObject
     ) {
         val track = dao.getTrackByCloudId(cloudTrackId)
             ?: error("Web update refers to an unknown track: $cloudTrackId")
@@ -135,9 +192,7 @@ class IncomingLyricsTransferCoordinator(
             ?.contentOrNull
             ?.toLongOrNull()
 
-        val metadataRevision = payloadRevision
-            ?: dao.getIncomingLyricsMetadata(cloudTrackId)?.revision
-            ?: track.revision
+        val revision = payloadRevision ?: track.revision
 
         if (title != null || aliasesJson != null || payloadRevision != null) {
             dao.updateTrack(
@@ -146,14 +201,16 @@ class IncomingLyricsTransferCoordinator(
                     voiceAliasesJson = aliasesJson?.let {
                         json.encodeToString(it)
                     } ?: track.voiceAliasesJson,
-                    revision = payloadRevision ?: track.revision
+                    revision = revision
                 )
             )
         }
 
         val lyricsElement = payload["lyrics"] ?: return
 
-        // Normalise language tags using the same validator as local lyrics.
+        val transferId = (payload["transfer_id"] as? JsonPrimitive)
+            ?.contentOrNull
+
         val incoming = json.decodeFromString<List<CloudLyricsMetadata>>(
             lyricsElement.toString()
         )
@@ -163,64 +220,104 @@ class IncomingLyricsTransferCoordinator(
         }
 
         val normalized = incoming.map { item ->
-            val language = Bcp47LanguageValidator.validateAndNormalize(item.lang)
+            val language =
+                Bcp47LanguageValidator.validateAndNormalize(item.lang)
+
             require(language is LanguageValidationResult.Valid) {
                 "Invalid lyrics language '${item.lang}'."
             }
+
             item.copy(lang = language.normalizedTag)
         }
 
         val now = Instant.now().toString()
-        dao.upsertIncomingLyricsMetadata(
-            IncomingLyricsMetadataEntity(
-                cloudTrackId = cloudTrackId,
-                lyricsJson = json.encodeToString(normalized),
-                revision = metadataRevision,
-                updatedAt = now
+        val lyricsJson = json.encodeToString(normalized)
+
+        if (transferId != null) {
+            // This metadata belongs exclusively to this transfer.
+            dao.upsertIncomingLyricsTransferMetadata(
+                IncomingLyricsTransferMetadataEntity(
+                    transferId = transferId,
+                    cloudTrackId = cloudTrackId,
+                    lyricsJson = lyricsJson,
+                    revision = revision,
+                    updatedAt = now
+                )
             )
+        } else {
+            // Legacy and metadata-only updates use the original table.
+            dao.upsertIncomingLyricsMetadata(
+                IncomingLyricsMetadataEntity(
+                    cloudTrackId = cloudTrackId,
+                    lyricsJson = lyricsJson,
+                    revision = revision,
+                    updatedAt = now
+                )
+            )
+        }
+
+        // Retire older transfers, but preserve their staged files for reuse.
+        dao.supersedeIncomingLyricsTransfers(
+            cloudTrackId = cloudTrackId,
+            exceptTransferId = transferId,
+            updatedAt = now
         )
 
-        // Metadata may arrive before transfer.ready. Apply it immediately
-        // only if all required files are already present and verified locally.
-// Metadata is now durably persisted. Failures while applying it
-// or processing a related transfer must not lose this operation.
+        // Metadata for retired transfers must never be used again.
+        dao.deleteOtherIncomingLyricsTransferMetadata(
+            cloudTrackId = cloudTrackId,
+            exceptTransferId = transferId
+        )
+
         try {
-            applyMetadataWithoutTransfer(cloudTrackId)
-
-            val pending = dao.getPendingIncomingLyricsTransfers()
-                .filter { it.cloudTrackId == cloudTrackId }
-
-            for (transfer in pending) {
-                try {
-                    processTransfer(transfer.transferId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Leave this transfer persisted for a later retry.
-                }
+            if (transferId == null) {
+                applyMetadataWithoutTransfer(cloudTrackId)
+            } else {
+                // The transfer.ready event may have arrived before or after
+                // this update. Only process the exact matching transfer.
+                processTransfer(transferId)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Metadata is already persisted. A later sync/recovery pass retries it.
+            // Metadata is durable. Recovery retries without blocking sync.
         }
     }
 
     suspend fun recoverPendingTransfers() {
+        // Retry legacy and metadata-only updates independently.
+        for (metadata in dao.getIncomingLyricsMetadataRows()) {
+            try {
+                applyMetadataWithoutTransfer(metadata.cloudTrackId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // One metadata-only update must not block other recovery work.
+            }
+        }
+
+        // Retry each active transfer independently.
         for (transfer in dao.getPendingIncomingLyricsTransfers()) {
             try {
                 processTransfer(transfer.transferId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // One failed transfer must not prevent other transfers
-                // from being retried.
+                // One failed transfer must not block the remaining transfers.
             }
         }
+
+        cleanupSupersededTransfers()
     }
 
     private suspend fun processTransfer(transferId: String) {
         var transfer = dao.getIncomingLyricsTransfer(transferId) ?: return
+
+        if (transfer.state == STATE_ACKNOWLEDGED ||
+            transfer.state == STATE_SUPERSEDED
+        ) return
+
+
 
         if (transfer.state == STATE_ACKNOWLEDGED) return
 
@@ -267,7 +364,8 @@ class IncomingLyricsTransferCoordinator(
             return
         }
 
-        val metadata = dao.getIncomingLyricsMetadata(transfer.cloudTrackId)
+        val metadata =
+            dao.getIncomingLyricsTransferMetadata(transfer.transferId)
         if (metadata == null) {
             saveState(
                 transfer,
@@ -365,10 +463,29 @@ class IncomingLyricsTransferCoordinator(
                     relativePath
                 )
 
-                api.downloadSignedFile(
-                    url = part.url,
-                    destination = destination
+                val reusable = findReusableStagedFile(
+                    cloudTrackId = transfer.cloudTrackId,
+                    currentTransferId = transfer.transferId,
+                    fileName = part.fileName,
+                    sha256 = part.sha256,
+                    stagingRoot = storage.stagingRootDir
                 )
+
+                if (reusable != null) {
+                    val parent = destination.parentFile
+                        ?: error("Staging destination has no parent directory.")
+
+                    require(parent.exists() || parent.mkdirs()) {
+                        "Could not create lyrics staging directory."
+                    }
+
+                    reusable.copyTo(destination, overwrite = true)
+                } else {
+                    api.downloadSignedFile(
+                        url = part.url,
+                        destination = destination
+                    )
+                }
 
                 require(destination.length() == part.sizeBytes) {
                     "Downloaded size mismatch for ${part.fileName}."
@@ -566,6 +683,10 @@ class IncomingLyricsTransferCoordinator(
         if (track.mediaType != "audio") return
 
         val metadata = dao.getIncomingLyricsMetadata(cloudTrackId) ?: return
+
+        // Do not apply an older metadata-only update over a newer track update.
+        if (metadata.revision < track.revision) return
+
         val desired = json.decodeFromString<List<CloudLyricsMetadata>>(
             metadata.lyricsJson
         )
@@ -608,8 +729,11 @@ class IncomingLyricsTransferCoordinator(
             )
         }
 
-        dao.replaceLyricsForTrack(track.id, rows)
-        dao.updateTrack(track.copy(cloudLyricsJson = metadata.lyricsJson))
+        dao.applyIncomingLyricsUpdate(
+            trackId = track.id,
+            entries = rows,
+            cloudLyricsJson = metadata.lyricsJson
+        )
 
         for (old in existing.values) {
             if (desired.none { it.lang == old.lang }) {
@@ -617,6 +741,29 @@ class IncomingLyricsTransferCoordinator(
                     resolveLibraryFile(storage.libraryRootDir, old.localFilePath).delete()
                 }
             }
+        }
+    }
+
+    private suspend fun cleanupSupersededTransfers() {
+        val storage = storageManager.checkStorageAvailability()
+
+        if (storage !is StorageAvailability.Available) return
+
+        for (transfer in dao.getSupersededIncomingLyricsTransfers()) {
+            try {
+                resolveStagingFile(
+                    storage.stagingRootDir,
+                    "incoming_lyrics/${transfer.transferId}"
+                ).deleteRecursively()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Leave the record so a later recovery pass can retry cleanup.
+                continue
+            }
+
+            dao.deleteIncomingLyricsTransferMetadata(transfer.transferId)
+            dao.deleteIncomingLyricsTransfer(transfer.transferId)
         }
     }
 
@@ -657,6 +804,7 @@ class IncomingLyricsTransferCoordinator(
                     "incoming_lyrics/${transfer.transferId}"
                 ).deleteRecursively()
             }
+            cleanupSupersededTransfers()
         }
     }
 
@@ -820,6 +968,7 @@ class IncomingLyricsTransferCoordinator(
         private const val STATE_ACKNOWLEDGED = "ACKNOWLEDGED"
         private const val STATE_FAILED = "FAILED"
         private const val STATE_WAITING_FOR_STORAGE = "WAITING_FOR_STORAGE"
+        private const val STATE_SUPERSEDED = "SUPERSEDED"
 
         private const val MAX_LYRICS_BYTES = 9L * 1024L * 1024L
         private val SHA256_REGEX = Regex("^[a-fA-F0-9]{64}$")

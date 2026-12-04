@@ -229,6 +229,31 @@ data class IncomingLyricsMetadataEntity(
 )
 
 @Entity(
+    tableName = "incoming_lyrics_transfer_metadata",
+    indices = [
+        Index(value = ["cloud_track_id"]),
+        Index(value = ["updated_at"])
+    ]
+)
+data class IncomingLyricsTransferMetadataEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "transfer_id")
+    val transferId: String,
+
+    @ColumnInfo(name = "cloud_track_id")
+    val cloudTrackId: String,
+
+    @ColumnInfo(name = "lyrics_json")
+    val lyricsJson: String,
+
+    @ColumnInfo(name = "revision")
+    val revision: Long,
+
+    @ColumnInfo(name = "updated_at")
+    val updatedAt: String
+)
+
+@Entity(
     tableName = "incoming_lyrics_transfers",
     indices = [
         Index(value = ["cloud_track_id"]),
@@ -266,6 +291,80 @@ data class CloudLyricsStateRow(
 )
 @Dao
 interface MediaDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertIncomingLyricsTransferMetadata(
+        metadata: IncomingLyricsTransferMetadataEntity
+    )
+
+    @Query(
+        """
+    SELECT * FROM incoming_lyrics_transfer_metadata
+    WHERE transfer_id = :transferId
+    LIMIT 1
+    """
+    )
+    suspend fun getIncomingLyricsTransferMetadata(
+        transferId: String
+    ): IncomingLyricsTransferMetadataEntity?
+
+    @Query(
+        """
+    DELETE FROM incoming_lyrics_transfer_metadata
+    WHERE transfer_id = :transferId
+    """
+    )
+    suspend fun deleteIncomingLyricsTransferMetadata(
+        transferId: String
+    )
+
+    @Query(
+        """
+    DELETE FROM incoming_lyrics_transfer_metadata
+    WHERE cloud_track_id = :cloudTrackId
+      AND (:exceptTransferId IS NULL OR transfer_id != :exceptTransferId)
+    """
+    )
+    suspend fun deleteOtherIncomingLyricsTransferMetadata(
+        cloudTrackId: String,
+        exceptTransferId: String?
+    )
+
+    @Query(
+        """
+    UPDATE incoming_lyrics_transfers
+    SET state = 'SUPERSEDED',
+        last_error = 'Superseded by a newer lyrics update.',
+        updated_at = :updatedAt
+    WHERE cloud_track_id = :cloudTrackId
+      AND (:exceptTransferId IS NULL OR transfer_id != :exceptTransferId)
+      AND state NOT IN ('ACKNOWLEDGED', 'SUPERSEDED')
+    """
+    )
+    suspend fun supersedeIncomingLyricsTransfers(
+        cloudTrackId: String,
+        exceptTransferId: String?,
+        updatedAt: String
+    )
+
+    @Query(
+        """
+    SELECT * FROM incoming_lyrics_transfers
+    WHERE cloud_track_id = :cloudTrackId
+    ORDER BY created_at ASC
+    """
+    )
+    suspend fun getIncomingLyricsTransfersForTrack(
+        cloudTrackId: String
+    ): List<IncomingLyricsTransferEntity>
+
+    @Query(
+        """
+    SELECT * FROM incoming_lyrics_metadata
+    ORDER BY updated_at ASC
+    """
+    )
+    suspend fun getIncomingLyricsMetadataRows():
+            List<IncomingLyricsMetadataEntity>
     @Query(
         """
     SELECT * FROM tracks
@@ -321,7 +420,7 @@ interface MediaDao {
     @Query(
         """
     SELECT * FROM incoming_lyrics_transfers
-    WHERE state != 'ACKNOWLEDGED'
+    WHERE state NOT IN ('ACKNOWLEDGED', 'SUPERSEDED')
     ORDER BY created_at ASC
     """
     )
@@ -577,6 +676,16 @@ interface MediaDao {
 
     @Query(
         """
+    SELECT * FROM incoming_lyrics_transfers
+    WHERE state = 'SUPERSEDED'
+    ORDER BY created_at ASC
+    """
+    )
+    suspend fun getSupersededIncomingLyricsTransfers():
+            List<IncomingLyricsTransferEntity>
+
+    @Query(
+        """
     UPDATE lyrics_transfer_jobs
     SET state = :state,
         transfer_id = :transferId,
@@ -656,9 +765,10 @@ interface MediaDao {
         SyncOperationEntity::class,
         LyricsTransferJobEntity::class,
         IncomingLyricsMetadataEntity::class,
-        IncomingLyricsTransferEntity::class
+        IncomingLyricsTransferEntity::class,
+        IncomingLyricsTransferMetadataEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class MediaDatabase : RoomDatabase() {
@@ -802,6 +912,37 @@ abstract class MediaDatabase : RoomDatabase() {
             CREATE INDEX IF NOT EXISTS
             index_incoming_lyrics_transfers_state
             ON incoming_lyrics_transfers(state)
+            """.trimIndent()
+                    )
+                }
+            },
+            object : Migration(4, 5) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+            CREATE TABLE IF NOT EXISTS incoming_lyrics_transfer_metadata (
+                transfer_id TEXT NOT NULL PRIMARY KEY,
+                cloud_track_id TEXT NOT NULL,
+                lyrics_json TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """.trimIndent()
+                    )
+
+                    db.execSQL(
+                        """
+            CREATE INDEX IF NOT EXISTS
+            index_incoming_lyrics_transfer_metadata_cloud_track_id
+            ON incoming_lyrics_transfer_metadata(cloud_track_id)
+            """.trimIndent()
+                    )
+
+                    db.execSQL(
+                        """
+            CREATE INDEX IF NOT EXISTS
+            index_incoming_lyrics_transfer_metadata_updated_at
+            ON incoming_lyrics_transfer_metadata(updated_at)
             """.trimIndent()
                     )
                 }
