@@ -34,6 +34,18 @@ function validHash(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
 }
 
+function validLyricsFilename(value: unknown): value is string {
+  return typeof value === "string" &&
+    value.length <= 120 &&
+    /^[A-Za-z0-9][A-Za-z0-9 _.-]*\.(?:txt|md)$/i.test(value) &&
+    !value.includes("..");
+}
+
+function validLyricsLanguage(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(value);
+}
+
 function cleanTitle(value: unknown): string {
   if (typeof value !== "string") {
     throw new AppError(400, "VALIDATION_FAILED", "title must be a string");
@@ -175,8 +187,9 @@ export function createMediaRouter(config: AppConfig): Router {
     });
   }));
 
+
   // PATCH /devices/:id/tracks/:trackId
-  // Title rename and metadata edit share this route.
+  // Updates track metadata and/or the complete desired lyrics list.
   router.patch(
     "/:id/tracks/:trackId",
     requireDeviceRole("admin", "id"),
@@ -184,75 +197,357 @@ export function createMediaRouter(config: AppConfig): Router {
       const deviceId = String(req.params.id);
       const trackId = String(req.params.trackId);
       const actorUserId = String(req.auth!.user._id);
-      assertObjectId(deviceId, "id");
-      const track = await requireTrack(deviceId, trackId);
 
-      const allowed = new Set(["title", "voice_aliases"]);
+      assertObjectId(deviceId, "id");
+      assertObjectId(trackId, "trackId");
+
+      const allowed = new Set([
+        "title",
+        "voice_aliases",
+        "lyrics",
+        "transfer_id",
+      ]);
+
       for (const key of Object.keys(req.body ?? {})) {
         if (!allowed.has(key)) {
-          throw new AppError(400, "VALIDATION_FAILED", `Unsupported track field: ${key}`);
+          throw new AppError(
+            400,
+            "VALIDATION_FAILED",
+            `Unsupported track field: ${key}`,
+          );
         }
       }
 
-      const updates: Record<string, unknown> = {};
-      if (Object.hasOwn(req.body ?? {}, "title")) {
-        updates.title = cleanTitle(req.body.title);
+      const input = req.body ?? {};
+      const hasLyrics = Object.hasOwn(input, "lyrics");
+      const hasTransferId = Object.hasOwn(input, "transfer_id");
+
+      if (hasTransferId && !hasLyrics) {
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "transfer_id requires a lyrics update",
+        );
       }
-      if (Object.hasOwn(req.body ?? {}, "voice_aliases")) {
-        const aliases = req.body.voice_aliases;
+
+      const updates: Record<string, unknown> = {};
+
+      if (Object.hasOwn(input, "title")) {
+        updates.title = cleanTitle(input.title);
+      }
+
+      if (Object.hasOwn(input, "voice_aliases")) {
+        const aliases = input.voice_aliases;
+
         if (
           !Array.isArray(aliases) ||
           aliases.length > 20 ||
           aliases.some((item: unknown) =>
-            typeof item !== "string" || !item.trim() || item.length > 100
+            typeof item !== "string" ||
+            !item.trim() ||
+            item.length > 100
           )
         ) {
-          throw new AppError(400, "VALIDATION_FAILED", "Invalid voice_aliases");
+          throw new AppError(
+            400,
+            "VALIDATION_FAILED",
+            "Invalid voice_aliases",
+          );
         }
-        updates.voice_aliases = aliases.map((item: string) => item.trim());
+
+        updates.voice_aliases = aliases.map(
+          (item: string) => item.trim(),
+        );
       }
-      if (Object.keys(updates).length === 0) {
-        throw new AppError(400, "VALIDATION_FAILED", "No editable fields supplied");
+
+      let requestedLyrics: Array<{
+        lang: string;
+        filename: string;
+        sha256: string;
+      }> = [];
+
+      if (hasLyrics) {
+        if (
+          !Array.isArray(input.lyrics) ||
+          input.lyrics.length > 3
+        ) {
+          throw new AppError(
+            400,
+            "VALIDATION_FAILED",
+            "lyrics must contain 0–3 entries",
+          );
+        }
+
+        const languages = new Set<string>();
+        const filenames = new Set<string>();
+
+        requestedLyrics = input.lyrics.map((item: any) => {
+          if (
+            !item ||
+            !validLyricsLanguage(item.lang) ||
+            !validLyricsFilename(item.filename) ||
+            !validHash(item.sha256)
+          ) {
+            throw new AppError(
+              400,
+              "VALIDATION_FAILED",
+              "Invalid lyrics metadata",
+            );
+          }
+
+          const lang = item.lang.toLowerCase();
+          const filename = item.filename;
+
+          if (
+            languages.has(lang) ||
+            filenames.has(filename.toLowerCase())
+          ) {
+            throw new AppError(
+              400,
+              "VALIDATION_FAILED",
+              "Duplicate lyrics language or filename",
+            );
+          }
+
+          languages.add(lang);
+          filenames.add(filename.toLowerCase());
+
+          return {
+            lang,
+            filename,
+            sha256: item.sha256.toLowerCase(),
+          };
+        });
+      }
+
+      let transferId: string | null = null;
+
+      if (hasTransferId) {
+        if (
+          typeof input.transfer_id !== "string" ||
+          !Types.ObjectId.isValid(input.transfer_id)
+        ) {
+          throw new AppError(
+            400,
+            "VALIDATION_FAILED",
+            "Invalid transfer_id",
+          );
+        }
+
+        transferId = input.transfer_id;
+      }
+
+      if (Object.keys(updates).length === 0 && !hasLyrics) {
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "No editable fields supplied",
+        );
       }
 
       const session = await mongoose.startSession();
+      let obsoleteAssetIds: string[] = [];
+      let responseTrack: any = null;
+
       try {
         await session.withTransaction(async () => {
-          const current = await TrackModel.findOne({
-            _id: track._id,
+          const track = await TrackModel.findOne({
+            _id: trackId,
             device_id: deviceId,
             deleted_at: null,
           }).session(session).exec();
 
-          if (!current) throw new AppError(404, "NOT_FOUND", "Track not found");
+          if (!track) {
+            throw new AppError(404, "NOT_FOUND", "Track not found");
+          }
 
-          Object.assign(current, updates);
-          current.revision += 1;
-          await current.save({ session });
+          Object.assign(track, updates);
+
+          let transfer = null;
+
+          if (hasLyrics) {
+            if (track.media_type !== "audio") {
+              throw new AppError(
+                400,
+                "VALIDATION_FAILED",
+                "Video tracks cannot contain lyrics",
+              );
+            }
+
+            if (transferId) {
+              transfer = await TransferModel.findOne({
+                _id: transferId,
+                device_id: deviceId,
+                track_id: track._id,
+                purpose: "lyrics_update",
+                status: "ready",
+                expires_at: { $gt: new Date() },
+              }).session(session).exec();
+
+              if (!transfer) {
+                throw new AppError(
+                  409,
+                  "VALIDATION_FAILED",
+                  "Lyrics transfer is unavailable, expired, or already consumed",
+                );
+              }
+            }
+
+            const uploadedFiles = new Map(
+              (transfer?.files ?? []).map((file) => [
+                file.name.toLowerCase(),
+                file,
+              ]),
+            );
+
+            const usedUploads = new Set<string>();
+            const retainedAssetIds = new Set<string>();
+
+            const nextLyrics = requestedLyrics.map((item) => {
+              // Prefer an exact existing entry. Also allow a filename or
+              // language rename when the underlying file content is unchanged.
+              const existing =
+                track.lyrics.find((entry) =>
+                  !retainedAssetIds.has(String(entry.asset_public_id ?? "")) &&
+                  Boolean(entry.asset_public_id) &&
+                  entry.lang.toLowerCase() === item.lang &&
+                  entry.filename === item.filename &&
+                  entry.sha256.toLowerCase() === item.sha256
+                ) ??
+                track.lyrics.find((entry) =>
+                  !retainedAssetIds.has(String(entry.asset_public_id ?? "")) &&
+                  Boolean(entry.asset_public_id) &&
+                  entry.sha256.toLowerCase() === item.sha256
+                );
+
+              if (existing?.asset_public_id) {
+                retainedAssetIds.add(existing.asset_public_id);
+
+                return {
+                  ...item,
+                  asset_public_id: existing.asset_public_id,
+                };
+              }
+
+              const uploadKey = item.filename.toLowerCase();
+              const file = uploadedFiles.get(uploadKey);
+
+              if (
+                !file ||
+                file.sha256.toLowerCase() !== item.sha256 ||
+                file.part_count !== 1 ||
+                file.parts.length !== 1 ||
+                file.parts[0].n !== 0 ||
+                file.parts[0].sha256.toLowerCase() !== item.sha256 ||
+                file.parts[0].size_bytes !== file.size_bytes
+              ) {
+                throw new AppError(
+                  400,
+                  "VALIDATION_FAILED",
+                  "A new or changed lyrics file must be uploaded",
+                  { filename: item.filename },
+                );
+              }
+
+              usedUploads.add(uploadKey);
+
+              return {
+                ...item,
+                asset_public_id: file.parts[0].public_id,
+              };
+            });
+
+            if (usedUploads.size !== uploadedFiles.size) {
+              throw new AppError(
+                400,
+                "VALIDATION_FAILED",
+                "Lyrics transfer contains files not used by this update",
+              );
+            }
+
+            const retained = new Set(
+              nextLyrics
+                .map((entry) => entry.asset_public_id)
+                .filter((id): id is string => Boolean(id)),
+            );
+
+            obsoleteAssetIds = track.lyrics
+              .map((entry) => entry.asset_public_id)
+              .filter(
+                (id): id is string =>
+                  Boolean(id) && !retained.has(id),
+              );
+
+            track.lyrics = nextLyrics;
+
+            if (transfer) {
+              transfer.status = "delivered";
+              transfer.acknowledged_at = new Date();
+              await transfer.save({ session });
+            }
+          }
+
+          track.revision += 1;
+          await track.save({ session });
+
+          const syncPayload: Record<string, unknown> = {
+            ...updates,
+            revision: track.revision,
+          };
+
+          if (hasLyrics) {
+            // Never expose Cloudinary private asset IDs through sync.
+            syncPayload.lyrics = track.lyrics.map(
+              ({ lang, filename, sha256 }) => ({
+                lang,
+                filename,
+                sha256,
+              }),
+            );
+          }
 
           await writeWebSyncOp(
             deviceId,
             actorUserId,
             "track.update",
-            String(current._id),
-            { ...updates, revision: current.revision },
+            String(track._id),
+            syncPayload,
             session,
           );
-        });
 
-        const updated = await TrackModel.findById(track._id).exec();
-        res.json({
-          id: String(updated!._id),
-          title: updated!.title,
-          voice_aliases: updated!.voice_aliases,
-          revision: updated!.revision,
-          updated_at: updated!.updated_at.toISOString(),
+          responseTrack = track;
         });
       } finally {
         await session.endSession();
       }
+
+      // Cleanup must not turn a committed metadata update into an apparent
+      // failure. A failed cleanup leaves orphaned assets for later cleanup.
+      if (obsoleteAssetIds.length > 0) {
+        try {
+          await deleteRawAssets(config, obsoleteAssetIds);
+        } catch {
+          // The track update has already committed.
+        }
+      }
+
+      res.json({
+        id: String(responseTrack._id),
+        title: responseTrack.title,
+        voice_aliases: responseTrack.voice_aliases,
+        lyrics: responseTrack.lyrics.map(
+          ({ lang, filename, sha256 }: any) => ({
+            lang,
+            filename,
+            sha256,
+          }),
+        ),
+        revision: responseTrack.revision,
+        updated_at: responseTrack.updated_at.toISOString(),
+      });
     }),
   );
+
 
   // DELETE /devices/:id/tracks/:trackId
   router.delete(
@@ -609,6 +904,139 @@ export function createMediaRouter(config: AppConfig): Router {
   );
 
 
+  // POST /devices/:id/tracks/:trackId/lyrics-transfers
+  // Creates a lyrics-only transfer for an existing audio track.
+  router.post(
+    "/:id/tracks/:trackId/lyrics-transfers",
+    requireDeviceRole("admin", "id"),
+    asyncHandler(async (req, res) => {
+      const deviceId = String(req.params.id);
+      const trackId = String(req.params.trackId);
+      const actorUserId = String(req.auth!.user._id);
+      const files = req.body?.files;
+
+      assertObjectId(deviceId, "id");
+      assertObjectId(trackId, "trackId");
+
+      if (!Array.isArray(files) || files.length < 1 || files.length > 3) {
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "files must contain 1–3 entries",
+        );
+      }
+
+      const track = await requireTrack(deviceId, trackId);
+
+      if (track.media_type !== "audio") {
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "Video tracks cannot contain lyrics",
+        );
+      }
+
+      const languages = new Set<string>();
+      const filenames = new Set<string>();
+
+      let totalBytes = 0;
+
+      const transferFiles = files.map((file: any) => {
+        if (
+          !file ||
+          !validLyricsLanguage(file.lang) ||
+          !validLyricsFilename(file.filename) ||
+          !Number.isInteger(file.size_bytes) ||
+          file.size_bytes < 1 ||
+          file.size_bytes > MAX_PART_BYTES ||
+          !validHash(file.sha256)
+        ) {
+          throw new AppError(
+            400,
+            "VALIDATION_FAILED",
+            "Invalid lyrics file descriptor",
+          );
+        }
+
+        const lang = file.lang.toLowerCase();
+        const filename = file.filename;
+        const filenameKey = filename.toLowerCase();
+
+        if (
+          languages.has(lang) ||
+          filenames.has(filenameKey)
+        ) {
+          throw new AppError(
+            400,
+            "VALIDATION_FAILED",
+            "Duplicate lyrics language or filename",
+          );
+        }
+
+        languages.add(lang);
+        filenames.add(filenameKey);
+        totalBytes += file.size_bytes;
+
+        return {
+          name: filename,
+          size_bytes: file.size_bytes,
+          sha256: file.sha256.toLowerCase(),
+          part_count: 1,
+          parts: [],
+        };
+      });
+
+      // Respect the shared Cloudinary staging capacity.
+      const staged = await TransferModel.aggregate([
+        {
+          $match: {
+            status: { $in: ["uploading", "ready"] },
+            expires_at: { $gt: new Date() },
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            total: { $sum: "$size_bytes" },
+          },
+        },
+      ]).exec();
+
+      if (
+        (staged[0]?.total ?? 0) + totalBytes >
+        MAX_STAGED_BYTES
+      ) {
+        throw new AppError(
+          413,
+          "INSUFFICIENT_STORAGE",
+          "Cloud staging capacity is full",
+        );
+      }
+
+      const expiresAt = new Date(Date.now() + TRANSFER_TTL_MS);
+
+      const [transfer] = await TransferModel.create([{
+        device_id: new Types.ObjectId(deviceId),
+        track_id: track._id,
+        purpose: "lyrics_update",
+        files: transferFiles,
+        size_bytes: totalBytes,
+        status: "uploading",
+        expires_at: expiresAt,
+        created_by: new Types.ObjectId(actorUserId),
+        acknowledged_at: null,
+      }]);
+
+      res.status(201).json({
+        track_id: String(track._id),
+        transfer_id: String(transfer._id),
+        expires_at: expiresAt.toISOString(),
+      });
+    }),
+  );
+
+
+
   // POST /devices/:id/transfers
   // Creates the cloud track registry entry and a seven-day upload transfer.
   router.post(
@@ -860,7 +1288,6 @@ export function createMediaRouter(config: AppConfig): Router {
       const transfer = await TransferModel.findOne({
         _id: transferId,
         device_id: deviceId,
-        purpose: { $ne: "lyrics_update" },
         status: "uploading",
         expires_at: { $gt: new Date() },
       }).exec();
@@ -889,6 +1316,22 @@ export function createMediaRouter(config: AppConfig): Router {
         const file = transfer.files.find((entry) => entry.name === part.file_name);
         if (!file || part.n >= file.part_count) {
           throw new AppError(400, "VALIDATION_FAILED", "Unknown file or part number");
+        }
+
+        if (
+          transfer.purpose === "lyrics_update" &&
+          (
+            file.part_count !== 1 ||
+            part.n !== 0 ||
+            part.size_bytes !== file.size_bytes ||
+            part.sha256.toLowerCase() !== file.sha256.toLowerCase()
+          )
+        ) {
+          throw new AppError(
+            400,
+            "VALIDATION_FAILED",
+            "Lyrics uploads must match their declared single-part file metadata",
+          );
         }
 
         const publicId = [
@@ -944,7 +1387,6 @@ export function createMediaRouter(config: AppConfig): Router {
       const transfer = await TransferModel.findOne({
         _id: transferId,
         device_id: deviceId,
-        purpose: { $ne: "lyrics_update" },
         status: "uploading",
         expires_at: { $gt: new Date() },
       }).exec();
@@ -1016,7 +1458,6 @@ export function createMediaRouter(config: AppConfig): Router {
       const transfer = await TransferModel.findOne({
         _id: req.params.tid,
         device_id: req.params.id,
-        purpose: { $ne: "lyrics_update" },
         status: { $in: ["uploading", "ready"] },
       }).exec();
       if (!transfer) throw new AppError(404, "NOT_FOUND", "Transfer not found");
