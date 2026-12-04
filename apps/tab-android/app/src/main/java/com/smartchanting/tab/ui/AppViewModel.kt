@@ -15,6 +15,7 @@ import com.smartchanting.tab.data.LogoutOutcome
 import com.smartchanting.tab.data.RefreshOutcome
 import com.smartchanting.tab.data.SessionState
 import com.smartchanting.tab.data.isAllowedTabRole
+import com.smartchanting.tab.service.TabConnectionService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +45,7 @@ sealed interface ScreenState {
 }
 
 class AppViewModel(
+    private val appContext: Context,
     private val authRepository: AuthRepository,
     private val hasNetworkProvider: () -> Boolean = { true }
 ) : ViewModel() {
@@ -61,9 +63,12 @@ class AppViewModel(
     init {
         viewModelScope.launch {
             authRepository.sessionState.collect { repoState ->
-                if (repoState is SessionState.Locked && _uiState.value is ScreenState.LoggedIn) {
-                    stopBackoff()
-                    _uiState.value = ScreenState.Locked(LoginFormState())
+                if (repoState is SessionState.Locked) {
+                    TabConnectionService.stopService(appContext)
+                    if (_uiState.value is ScreenState.LoggedIn) {
+                        stopBackoff()
+                        _uiState.value = ScreenState.Locked(LoginFormState())
+                    }
                 }
             }
         }
@@ -77,12 +82,15 @@ class AppViewModel(
             if (authRepository.hasStoredRefreshToken()) {
                 val cached = authRepository.restoreCachedSession()
                 if (cached != null) {
+                    TabConnectionService.startService(appContext)
                     _uiState.value = ScreenState.LoggedIn(session = cached.copy(isOnline = false))
                     performStartupRefreshAndDeviceFetch()
                 } else {
+                    TabConnectionService.stopService(appContext)
                     _uiState.value = ScreenState.Locked(LoginFormState())
                 }
             } else {
+                TabConnectionService.stopService(appContext)
                 _uiState.value = ScreenState.Locked(LoginFormState())
             }
         }
@@ -125,6 +133,7 @@ class AppViewModel(
                     stopBackoff()
                     currentBackoffSeconds = INITIAL_BACKOFF_SECONDS
                     val onlineSession = authRepository.setOnlineStatus(true) ?: session.copy(isOnline = true)
+                    TabConnectionService.startService(appContext)
                     _uiState.value = ScreenState.LoggedIn(session = onlineSession, statusNotice = null)
                     triggerCoalescedDeviceFetch()
                 },
@@ -209,15 +218,18 @@ class AppViewModel(
             when (val outcome = authRepository.logout()) {
                 is LogoutOutcome.LoggedOut -> {
                     stopBackoff()
+                    TabConnectionService.stopService(appContext)
                     _uiState.value = ScreenState.Locked(LoginFormState())
                 }
                 is LogoutOutcome.DeviceDeleted -> {
                     stopBackoff()
+                    TabConnectionService.stopService(appContext)
                     _uiState.value = ScreenState.Locked(
                         LoginFormState(errorMessage = "This device was removed.")
                     )
                 }
                 is LogoutOutcome.FailedStayLoggedIn -> {
+                    // Failed logout leaves the socket connected and keeps session active.
                     val snap = authRepository.currentSnapshot(isOnline = current.session.isOnline)
                     if (snap != null) {
                         _uiState.value = ScreenState.LoggedIn(
@@ -226,6 +238,7 @@ class AppViewModel(
                             isLoggingOut = false
                         )
                     } else {
+                        TabConnectionService.stopService(appContext)
                         _uiState.value = ScreenState.Locked(LoginFormState())
                     }
                 }
@@ -245,10 +258,12 @@ class AppViewModel(
             }
             is RefreshOutcome.SessionDead -> {
                 stopBackoff()
+                TabConnectionService.stopService(appContext)
                 _uiState.value = ScreenState.Locked(LoginFormState())
             }
             is RefreshOutcome.DeviceDeleted -> {
                 stopBackoff()
+                TabConnectionService.stopService(appContext)
                 _uiState.value = ScreenState.Locked(
                     LoginFormState(errorMessage = "This device was removed.")
                 )
@@ -264,11 +279,13 @@ class AppViewModel(
             is RefreshOutcome.Refreshed -> true
             is RefreshOutcome.SessionDead -> {
                 stopBackoff()
+                TabConnectionService.stopService(appContext)
                 _uiState.value = ScreenState.Locked(LoginFormState())
                 false
             }
             is RefreshOutcome.DeviceDeleted -> {
                 stopBackoff()
+                TabConnectionService.stopService(appContext)
                 _uiState.value = ScreenState.Locked(
                     LoginFormState(errorMessage = "This device was removed.")
                 )
@@ -312,6 +329,7 @@ class AppViewModel(
                 if (!isAllowedTabRole(details.role)) {
                     authRepository.clearLocalState()
                     stopBackoff()
+                    TabConnectionService.stopService(appContext)
                     _uiState.value = ScreenState.Locked(LoginFormState())
                     return
                 }
@@ -331,6 +349,7 @@ class AppViewModel(
                 when (err) {
                     is ApiFailure.DeviceDeleted -> {
                         stopBackoff()
+                        TabConnectionService.stopService(appContext)
                         _uiState.value = ScreenState.Locked(
                             LoginFormState(errorMessage = "This device was removed.")
                         )
@@ -338,6 +357,7 @@ class AppViewModel(
                     is ApiFailure.TokenExpired, is ApiFailure.Unauthenticated, is ApiFailure.Forbidden -> {
                         authRepository.clearLocalState()
                         stopBackoff()
+                        TabConnectionService.stopService(appContext)
                         _uiState.value = ScreenState.Locked(LoginFormState())
                     }
                     is ApiFailure.ServerUnavailable -> {
@@ -439,6 +459,7 @@ class AppViewModel(
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     return AppViewModel(
+                        appContext = app,
                         authRepository = repository,
                         hasNetworkProvider = app::hasActiveNetwork
                     ) as T
