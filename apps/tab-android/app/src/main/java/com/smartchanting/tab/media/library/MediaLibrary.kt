@@ -610,21 +610,6 @@ class MediaLibraryRepository(
         )
         dao.upsertLyrics(lyricsEntity)
 
-        syncOutbox.enqueueOperation(
-            opType = "LYRICS_UPSERT",
-            entityType = "lyrics",
-            entityId = lyricsId,
-            payloadJson = json.encodeToString(
-                mapOf(
-                    "lyricsId" to lyricsId,
-                    "trackId" to trackId,
-                    "lang" to langRes.normalizedTag,
-                    "filename" to targetFile.name,
-                    "sha256" to sha
-                )
-            )
-        )
-
         Result.success(mapLyrics(lyricsEntity))
     }
 

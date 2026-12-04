@@ -312,7 +312,15 @@ interface MediaDao {
     """
     )
     suspend fun getUnqueuedLyricsTransferJobs(): List<LyricsTransferJobEntity>
-
+    @Query(
+        """
+    SELECT * FROM lyrics_transfer_jobs
+    WHERE track_id = :trackId
+    ORDER BY created_at DESC
+    LIMIT 1
+    """
+    )
+    suspend fun getLatestLyricsTransferJob(trackId: String): LyricsTransferJobEntity?
     @Query(
         """
     UPDATE lyrics_transfer_jobs

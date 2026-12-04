@@ -53,6 +53,9 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import com.smartchanting.tab.SmartChantingApp
+import com.smartchanting.tab.data.sync.CloudMediaApiClient
+import com.smartchanting.tab.data.sync.LyricsTransferCoordinator
 
 @Composable
 fun FileManagerScreen(
@@ -74,10 +77,22 @@ fun FileManagerScreen(
             syncOutbox = outbox,
             canonicalDeviceId = session.deviceId
         )
+        val app = context.applicationContext as SmartChantingApp
+
+        val lyricsCoordinator = LyricsTransferCoordinator(
+            dao = db.mediaDao(),
+            storageManager = storage,
+            hashingService = HashingService(),
+            api = CloudMediaApiClient(),
+            authRepository = app.authRepository,
+            outbox = outbox,
+            idGenerator = idGen
+        )
         FileManagerViewModel(
             mediaLibrary = repo,
             storageManager = storage,
-            session = session
+            session = session,
+            lyricsTransferCoordinator = lyricsCoordinator
         )
     }
 

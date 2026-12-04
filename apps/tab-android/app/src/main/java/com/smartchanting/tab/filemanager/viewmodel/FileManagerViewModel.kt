@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import com.smartchanting.tab.data.sync.LyricsTransferCoordinator
 
 enum class LibraryTab {
     ALL_TRACKS,
@@ -73,7 +74,8 @@ data class FileManagerUiState(
 class FileManagerViewModel(
     private val mediaLibrary: MediaLibrary,
     private val storageManager: MediaStorageManager,
-    private val session: ActiveSession
+    private val session: ActiveSession,
+    private val lyricsTransferCoordinator: LyricsTransferCoordinator
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -288,10 +290,16 @@ class FileManagerViewModel(
                     )
                     res.fold(
                         onSuccess = { entry: LyricsEntry ->
+                            val cloudSyncError = runCatching {
+                                lyricsTransferCoordinator.syncTrack(prompt.trackId)
+                            }.exceptionOrNull()
+
                             _uiState.update {
                                 it.copy(
                                     lyricsPrompt = null,
-                                    errorMessage = null,
+                                    errorMessage = cloudSyncError?.let {
+                                        "Lyrics saved locally, but cloud sync is pending: ${it.message}"
+                                    },
                                     noticeMessage = "Attached lyrics (${entry.lang}) -> ${entry.filename}"
                                 )
                             }
