@@ -66,7 +66,7 @@ class CloudMediaApiClient(
             .setType(MultipartBody.FORM)
             .addFormDataPart(
                 "file",
-                file.name,
+                signature.filename,
                 file.asRequestBody(BINARY_MEDIA_TYPE)
             )
             .addFormDataPart("api_key", signature.apiKey)

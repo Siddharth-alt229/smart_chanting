@@ -24,7 +24,8 @@ import kotlinx.coroutines.flow.Flow
     indices = [
         Index(value = ["device_id"]),
         Index(value = ["media_type"]),
-        Index(value = ["sha256"])
+        Index(value = ["sha256"]),
+        Index(value = ["cloud_track_id"], unique = true)
     ]
 )
 data class TrackEntity(
@@ -51,7 +52,9 @@ data class TrackEntity(
     @ColumnInfo(name = "verified_size_bytes") val verifiedSizeBytes: Long?,
     @ColumnInfo(name = "local_imported_at") val localImportedAt: String?,
     @ColumnInfo(name = "last_verified_at") val lastVerifiedAt: String?,
-    @ColumnInfo(name = "last_error") val lastError: String? = null
+    @ColumnInfo(name = "last_error") val lastError: String? = null,
+    @ColumnInfo(name = "cloud_track_id")
+    val cloudTrackId: String? = null
 )
 
 @Entity(
@@ -127,7 +130,12 @@ data class LyricsEntity(
     @ColumnInfo(name = "sha256") val sha256: String,
     @ColumnInfo(name = "local_file_path") val localFilePath: String,
     @ColumnInfo(name = "created_at") val createdAt: String,
-    @ColumnInfo(name = "updated_at") val updatedAt: String
+    @ColumnInfo(name = "updated_at") val updatedAt: String,
+    @ColumnInfo(name = "cloud_sha256")
+    val cloudSha256: String? = null,
+
+    @ColumnInfo(name = "cloud_filename")
+    val cloudFilename: String? = null
 )
 
 @Entity(tableName = "sync_state")
@@ -154,6 +162,50 @@ data class SyncOperationEntity(
     @ColumnInfo(name = "payload_json") val payloadJson: String,
     @ColumnInfo(name = "status") val status: String = "PENDING", // PENDING | CONFIRMED
     @ColumnInfo(name = "created_at") val createdAt: String
+)
+
+@Entity(
+    tableName = "lyrics_transfer_jobs",
+    indices = [
+        Index(value = ["track_id"]),
+        Index(value = ["state"]),
+        Index(value = ["created_at"])
+    ]
+)
+data class LyricsTransferJobEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "job_id")
+    val jobId: String,
+
+    @ColumnInfo(name = "track_id")
+    val trackId: String,
+
+    @ColumnInfo(name = "cloud_track_id")
+    val cloudTrackId: String,
+
+    @ColumnInfo(name = "op_id")
+    val opId: String,
+
+    @ColumnInfo(name = "desired_lyrics_json")
+    val desiredLyricsJson: String,
+
+    @ColumnInfo(name = "upload_files_json")
+    val uploadFilesJson: String,
+
+    @ColumnInfo(name = "transfer_id")
+    val transferId: String? = null,
+
+    @ColumnInfo(name = "expires_at")
+    val expiresAt: String? = null,
+
+    @ColumnInfo(name = "state")
+    val state: String,
+
+    @ColumnInfo(name = "created_at")
+    val createdAt: String,
+
+    @ColumnInfo(name = "updated_at")
+    val updatedAt: String
 )
 
 @Dao
@@ -245,6 +297,42 @@ interface MediaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSyncState(state: SyncStateEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLyricsTransferJob(job: LyricsTransferJobEntity)
+
+    @Query("SELECT * FROM lyrics_transfer_jobs WHERE job_id = :jobId LIMIT 1")
+    suspend fun getLyricsTransferJob(jobId: String): LyricsTransferJobEntity?
+
+    @Query(
+        """
+    SELECT * FROM lyrics_transfer_jobs
+    WHERE state != 'QUEUED'
+    ORDER BY created_at ASC
+    """
+    )
+    suspend fun getUnqueuedLyricsTransferJobs(): List<LyricsTransferJobEntity>
+
+    @Query(
+        """
+    UPDATE lyrics_transfer_jobs
+    SET state = :state,
+        transfer_id = :transferId,
+        expires_at = :expiresAt,
+        updated_at = :updatedAt
+    WHERE job_id = :jobId
+    """
+    )
+    suspend fun updateLyricsTransferJob(
+        jobId: String,
+        state: String,
+        transferId: String?,
+        expiresAt: String?,
+        updatedAt: String
+    )
+
+    @Query("DELETE FROM lyrics_transfer_jobs WHERE job_id = :jobId")
+    suspend fun deleteLyricsTransferJob(jobId: String)
 }
 
 @Database(
@@ -254,9 +342,10 @@ interface MediaDao {
         AlbumTrackEntity::class,
         LyricsEntity::class,
         SyncStateEntity::class,
-        SyncOperationEntity::class
+        SyncOperationEntity::class,
+        LyricsTransferJobEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class MediaDatabase : RoomDatabase() {
@@ -278,7 +367,67 @@ abstract class MediaDatabase : RoomDatabase() {
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             object : Migration(1, 2) {
                 override fun migrate(db: SupportSQLiteDatabase) {
-                    // Future schema migrations live here; never drop data on upgrade.
+                    db.execSQL(
+                        "ALTER TABLE tracks ADD COLUMN cloud_track_id TEXT"
+                    )
+
+                    db.execSQL(
+                        """
+            CREATE UNIQUE INDEX IF NOT EXISTS
+            index_tracks_cloud_track_id
+            ON tracks(cloud_track_id)
+            """.trimIndent()
+                    )
+
+                    db.execSQL(
+                        "ALTER TABLE lyrics ADD COLUMN cloud_sha256 TEXT"
+                    )
+
+                    db.execSQL(
+                        "ALTER TABLE lyrics ADD COLUMN cloud_filename TEXT"
+                    )
+
+                    db.execSQL(
+                        """
+            CREATE TABLE IF NOT EXISTS lyrics_transfer_jobs (
+                job_id TEXT NOT NULL PRIMARY KEY,
+                track_id TEXT NOT NULL,
+                cloud_track_id TEXT NOT NULL,
+                op_id TEXT NOT NULL,
+                desired_lyrics_json TEXT NOT NULL,
+                upload_files_json TEXT NOT NULL,
+                transfer_id TEXT,
+                expires_at TEXT,
+                state TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """.trimIndent()
+                    )
+
+                    db.execSQL(
+                        """
+            CREATE INDEX IF NOT EXISTS
+            index_lyrics_transfer_jobs_track_id
+            ON lyrics_transfer_jobs(track_id)
+            """.trimIndent()
+                    )
+
+                    db.execSQL(
+                        """
+            CREATE INDEX IF NOT EXISTS
+            index_lyrics_transfer_jobs_state
+            ON lyrics_transfer_jobs(state)
+            """.trimIndent()
+                    )
+
+                    db.execSQL(
+                        """
+            CREATE INDEX IF NOT EXISTS
+            index_lyrics_transfer_jobs_created_at
+            ON lyrics_transfer_jobs(created_at)
+            """.trimIndent()
+                    )
                 }
             }
         )
