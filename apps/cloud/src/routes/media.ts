@@ -517,6 +517,10 @@ export function createMediaRouter(config: AppConfig): Router {
             );
           }
 
+          if (transferId) {
+            syncPayload.transfer_id = transferId;
+          }
+
           await writeWebSyncOp(
             deviceId,
             actorUserId,

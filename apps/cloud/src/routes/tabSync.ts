@@ -920,7 +920,13 @@ export function createTabSyncRouter(
       _id: transferId,
       device_id: deviceId,
       status: "ready",
-      expires_at: { $gt: new Date() },
+      $or: [
+        { expires_at: { $gt: new Date() } },
+        {
+          purpose: "lyrics_update",
+          lyrics_applied_at: { $ne: null },
+        },
+      ],
     }).exec();
 
     if (!transfer) throw new AppError(404, "NOT_FOUND", "Ready transfer not found");
@@ -971,7 +977,14 @@ export function createTabSyncRouter(
       _id: transferId,
       device_id: deviceId,
       status: { $in: ["ready", "delivered"] },
-      expires_at: { $gt: new Date() },
+      $or: [
+        { expires_at: { $gt: new Date() } },
+        {
+          purpose: "lyrics_update",
+          status: "ready",
+          lyrics_applied_at: { $ne: null },
+        },
+      ],
     }).exec();
 
     if (!transfer) {

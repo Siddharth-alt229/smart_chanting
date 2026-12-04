@@ -9,17 +9,19 @@ export async function cleanupExpiredMediaTransfers(
 ): Promise<{ expired: number; assets_deleted: number }> {
   const now = new Date();
 
+  const deletedDeviceIds = await DeviceModel.find({
+    deleted_at: { $ne: null },
+  }).distinct("_id").exec();
+
+  const deletedDeviceIdSet = new Set(
+    deletedDeviceIds.map(String),
+  );
+
   const transfers = await TransferModel.find({
     status: { $in: ["uploading", "ready"] },
     $or: [
       { expires_at: { $lte: now } },
-      {
-        device_id: {
-          $in: await DeviceModel.find({ deleted_at: { $ne: null } })
-            .distinct("_id")
-            .exec(),
-        },
-      },
+      { device_id: { $in: deletedDeviceIds } },
     ],
   }).exec();
 
@@ -27,20 +29,27 @@ export async function cleanupExpiredMediaTransfers(
   let assetsDeleted = 0;
 
   for (const transfer of transfers) {
-      const publicIds = transfer.files.flatMap((file) =>
-        file.parts.map((part) => part.public_id),
-      );
+    const deviceDeleted = deletedDeviceIdSet.has(
+      String(transfer.device_id),
+    );
 
-      const lyricsAlreadyApplied =
-        transfer.purpose === "lyrics_update" &&
-        transfer.lyrics_applied_at !== null;
+    const lyricsAlreadyApplied =
+      transfer.purpose === "lyrics_update" &&
+      transfer.lyrics_applied_at !== null;
 
-      // Applied lyrics are now owned by the track.
-      // Expire the transfer record, but preserve its Cloudinary assets.
-      if (!lyricsAlreadyApplied) {
-        await deleteRawAssets(config, publicIds);
-        assetsDeleted += publicIds.length;
-      }
+    // Applied lyrics belonging to a live device remain available
+    // until the tablet acknowledges their delivery.
+    if (lyricsAlreadyApplied && !deviceDeleted) {
+      continue;
+    }
+
+    const publicIds = transfer.files.flatMap((file) =>
+      file.parts.map((part) => part.public_id),
+    );
+
+    // For deleted devices, even applied lyrics assets must be removed.
+    await deleteRawAssets(config, publicIds);
+    assetsDeleted += publicIds.length;
 
     transfer.status = "expired";
     await transfer.save();
