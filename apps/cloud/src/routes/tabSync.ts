@@ -442,7 +442,13 @@ export function createTabSyncRouter(
                     track_id: track._id,
                     purpose: "lyrics_update",
                     status: "ready",
-                    expires_at: { $gt: new Date() },
+                    $or: [
+                      { expires_at: { $gt: new Date() } },
+                      {
+                        purpose: "lyrics_update",
+                        lyrics_applied_at: { $ne: null },
+                      },
+                    ],
                   }).session(session).exec()
                 : null;
 

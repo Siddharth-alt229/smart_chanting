@@ -27,13 +27,20 @@ export async function cleanupExpiredMediaTransfers(
   let assetsDeleted = 0;
 
   for (const transfer of transfers) {
-    const publicIds = transfer.files.flatMap((file) =>
-      file.parts.map((part) => part.public_id),
-    );
+      const publicIds = transfer.files.flatMap((file) =>
+        file.parts.map((part) => part.public_id),
+      );
 
-    // Do not mark the transfer expired if Cloudinary deletion failed.
-    await deleteRawAssets(config, publicIds);
-    assetsDeleted += publicIds.length;
+      const lyricsAlreadyApplied =
+        transfer.purpose === "lyrics_update" &&
+        transfer.lyrics_applied_at !== null;
+
+      // Applied lyrics are now owned by the track.
+      // Expire the transfer record, but preserve its Cloudinary assets.
+      if (!lyricsAlreadyApplied) {
+        await deleteRawAssets(config, publicIds);
+        assetsDeleted += publicIds.length;
+      }
 
     transfer.status = "expired";
     await transfer.save();

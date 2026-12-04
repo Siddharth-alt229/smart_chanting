@@ -14,7 +14,7 @@ import { TransferModel } from "../models/Transfer.ts";
 import { SyncOpModel } from "../models/SyncOp.ts";
 import {
   createRawUploadSignature,
-  verifyRawAsset,
+  verifyRawAssets,
   deleteRawAssets,
   createPrivateDownloadUrl
 } from "../services/cloudinary.ts";
@@ -1260,7 +1260,7 @@ export function createMediaRouter(config: AppConfig): Router {
               size_bytes: createdTrack.size_bytes,
               duration_ms: createdTrack.duration_ms,
               sha256: createdTrack.sha256,
-              lyrics: track.lyrics.map(({ lang, filename, sha256 }) => ({
+              lyrics: lyrics.map(({ lang, filename, sha256 }) => ({
                 lang,
                 filename,
                 sha256,
@@ -1403,22 +1403,36 @@ export function createMediaRouter(config: AppConfig): Router {
       }).exec();
       if (!transfer) throw new AppError(404, "NOT_FOUND", "Active transfer not found");
 
-      for (const file of transfer.files) {
-        const ordered = [...file.parts].sort((a, b) => a.n - b.n);
-        if (
-          ordered.length !== file.part_count ||
-          ordered.some((part, index) => part.n !== index) ||
-          ordered.reduce((sum, part) => sum + part.size_bytes, 0) !== file.size_bytes
-        ) {
-          throw new AppError(400, "VALIDATION_FAILED", "Transfer parts are incomplete or have an incorrect total size", {
-            file: file.name,
-          });
+        const assetsToVerify: Array<{
+          publicId: string;
+          expectedBytes: number;
+        }> = [];
+
+        for (const file of transfer.files) {
+          const ordered = [...file.parts].sort((a, b) => a.n - b.n);
+
+          if (
+            ordered.length !== file.part_count ||
+            ordered.some((part, index) => part.n !== index) ||
+            ordered.reduce((sum, part) => sum + part.size_bytes, 0) !== file.size_bytes
+          ) {
+            throw new AppError(
+              400,
+              "VALIDATION_FAILED",
+              "Transfer parts are incomplete or have an incorrect total size",
+              { file: file.name },
+            );
+          }
+
+          for (const part of ordered) {
+            assetsToVerify.push({
+              publicId: part.public_id,
+              expectedBytes: part.size_bytes,
+            });
+          }
         }
 
-        for (const part of ordered) {
-          await verifyRawAsset(config, part.public_id, part.size_bytes);
-        }
-      }
+        await verifyRawAssets(config, assetsToVerify);
 
       const session = await mongoose.startSession();
 
@@ -1476,6 +1490,12 @@ export function createMediaRouter(config: AppConfig): Router {
           {
             purpose: "lyrics_update",
             lyrics_applied_at: null,
+          },
+        ],
+        $nor: [
+          {
+            purpose: "lyrics_update",
+            lyrics_applied_at: { $ne: null },
           },
         ],
       }).exec();

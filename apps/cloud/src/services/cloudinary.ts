@@ -56,47 +56,69 @@ export function createRawUploadSignature(
   };
 }
 
-export async function verifyRawAsset(
+export async function verifyRawAssets(
   config: AppConfig,
-  publicId: string,
-  expectedBytes: number,
+  assets: Array<{
+    publicId: string;
+    expectedBytes: number;
+  }>,
 ): Promise<void> {
-  const url = new URL(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(
-      config.cloudinaryCloudName,
-    )}/resources/private/raw`,
-  );
-  url.searchParams.set("public_ids[]", publicId);
+  for (let i = 0; i < assets.length; i += 100) {
+    const batch = assets.slice(i, i + 100);
 
-  const response = await fetch(url, {
-    headers: { authorization: cloudinaryAuth(config) },
-  });
-
-  if (!response.ok) {
-    throw new AppError(
-      503,
-      "RELAY_UNAVAILABLE",
-      "Could not verify the uploaded Cloudinary part",
+    const url = new URL(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(
+        config.cloudinaryCloudName,
+      )}/resources/raw/private`,
     );
-  }
 
-  const body = await response.json() as {
-    resources?: Array<{ public_id?: string; bytes?: number; type?: string }>;
-  };
+    for (const asset of batch) {
+      url.searchParams.append("public_ids[]", asset.publicId);
+    }
 
-  const asset = body.resources?.find((entry) => entry.public_id === publicId);
+    const response = await fetch(url, {
+      headers: { authorization: cloudinaryAuth(config) },
+    });
 
-  if (
-    !asset ||
-    asset.type !== "private" ||
-    asset.bytes !== expectedBytes
-  ) {
-    throw new AppError(
-      422,
-      "VALIDATION_FAILED",
-      "Cloudinary part metadata does not match the declared upload",
-      { public_id: publicId },
+    if (!response.ok) {
+      throw new AppError(
+        503,
+        "RELAY_UNAVAILABLE",
+        "Could not verify uploaded Cloudinary parts",
+      );
+    }
+
+    const body = await response.json() as {
+      resources?: Array<{
+        public_id?: string;
+        bytes?: number;
+        type?: string;
+      }>;
+    };
+
+    const found = new Map(
+      (body.resources ?? []).map((asset) => [
+        asset.public_id,
+        asset,
+      ]),
     );
+
+    for (const expected of batch) {
+      const actual = found.get(expected.publicId);
+
+      if (
+        !actual ||
+        actual.type !== "private" ||
+        actual.bytes !== expected.expectedBytes
+      ) {
+        throw new AppError(
+          422,
+          "VALIDATION_FAILED",
+          "Cloudinary part metadata does not match the declared upload",
+          { public_id: expected.publicId },
+        );
+      }
+    }
   }
 }
 
@@ -140,25 +162,29 @@ export async function deleteRawAssets(
 ): Promise<void> {
   if (publicIds.length === 0) return;
 
-  const response = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(
-      config.cloudinaryCloudName,
-    )}/resources/private/raw`,
-    {
-      method: "DELETE",
-      headers: {
-        authorization: cloudinaryAuth(config),
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ public_ids: publicIds }),
-    },
-  );
+  for (let i = 0; i < publicIds.length; i += 100) {
+    const batch = publicIds.slice(i, i + 100);
 
-  if (!response.ok) {
-    throw new AppError(
-      503,
-      "RELAY_UNAVAILABLE",
-      "Cloudinary asset cleanup failed",
+    const response = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(
+        config.cloudinaryCloudName,
+      )}/resources/raw/private`,
+      {
+        method: "DELETE",
+        headers: {
+          authorization: cloudinaryAuth(config),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ public_ids: batch }),
+      },
     );
+
+    if (!response.ok) {
+      throw new AppError(
+        503,
+        "RELAY_UNAVAILABLE",
+        "Cloudinary asset cleanup failed",
+      );
+    }
   }
 }
