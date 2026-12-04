@@ -461,6 +461,23 @@ interface MediaDao {
             upsertLyrics(entry)
         }
     }
+    @Transaction
+    suspend fun applyIncomingLyricsUpdate(
+        trackId: String,
+        entries: List<LyricsEntity>,
+        cloudLyricsJson: String
+    ) {
+        replaceLyricsForTrack(trackId, entries)
+
+        val track = getTrackById(trackId)
+            ?: error("Track disappeared during lyrics installation.")
+
+        updateTrack(
+            track.copy(
+                cloudLyricsJson = cloudLyricsJson
+            )
+        )
+    }
     @Query(
         """
     UPDATE tracks

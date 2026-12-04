@@ -28,6 +28,12 @@ private data class IncomingStagedLyricsFile(
     val relativePath: String
 )
 
+private data class LyricsFileReplacement(
+    val target: File,
+    val backup: File,
+    val hadOriginal: Boolean
+)
+
 class IncomingLyricsTransferCoordinator(
     private val dao: MediaDao,
     private val storageManager: MediaStorageManager,
@@ -336,6 +342,31 @@ class IncomingLyricsTransferCoordinator(
         val installedEntries = mutableListOf<LyricsEntity>()
         val retainedPaths = mutableSetOf<String>()
 
+        val fileReplacements = mutableListOf<LyricsFileReplacement>()
+
+        val unchangedFiles = mutableMapOf<String, File>()
+
+        for (item in desired) {
+            if (stagedByName.containsKey(item.filename)) continue
+
+            val old = existing[item.lang] ?: return false
+
+            val candidate = resolveLibraryFile(
+                libraryRoot,
+                old.localFilePath
+            )
+
+            if (!candidate.isFile) return false
+
+            val actualHash = hashingService.computeSha256(candidate)
+
+            if (!actualHash.equals(item.sha256, ignoreCase = true)) {
+                return false
+            }
+
+            unchangedFiles[item.lang] = candidate
+        }
+
         for (item in desired) {
             val old = existing[item.lang]
             val stagedFile = stagedByName[item.filename]
@@ -365,7 +396,7 @@ class IncomingLyricsTransferCoordinator(
                     stagedFile.relativePath
                 )
 
-                installAtomically(source, target)
+                fileReplacements += installAtomically(source, target)
 
                 localFile = target
                 relativePath = storageManager.relativeTrackPath(
@@ -373,23 +404,11 @@ class IncomingLyricsTransferCoordinator(
                     target.name
                 )
             } else {
-                // An unchanged entry need not be downloaded again.
-                if (old == null) return false
-
-                val candidate = resolveLibraryFile(
-                    libraryRoot,
-                    old.localFilePath
-                )
-
-                if (!candidate.isFile) return false
-
-                val actualHash = hashingService.computeSha256(candidate)
-                if (!actualHash.equals(item.sha256, ignoreCase = true)) {
-                    return false
-                }
+                val candidate = unchangedFiles[item.lang]
+                    ?: error("Unchanged lyrics file was not prevalidated.")
 
                 localFile = candidate
-                relativePath = old.localFilePath
+                relativePath = existing[item.lang]!!.localFilePath
             }
 
             val actualHash = hashingService.computeSha256(localFile)
@@ -413,18 +432,26 @@ class IncomingLyricsTransferCoordinator(
             )
         }
 
-        // Files have all been installed and verified. Now update the local
-        // lyrics rows and cloud baseline without touching the media columns.
-        dao.replaceLyricsForTrack(trackId, installedEntries)
-
-        val track = dao.getTrackById(trackId)
-            ?: error("Track disappeared during lyrics installation.")
-
-        dao.updateTrack(
-            track.copy(
+// All files have been installed and verified.
+// Commit the database changes as one Room transaction.
+        try {
+            dao.applyIncomingLyricsUpdate(
+                trackId = trackId,
+                entries = installedEntries,
                 cloudLyricsJson = json.encodeToString(desired)
             )
-        )
+        } catch (failure: Throwable) {
+            try {
+                rollbackFileReplacements(fileReplacements)
+            } catch (rollbackFailure: Throwable) {
+                failure.addSuppressed(rollbackFailure)
+            }
+
+            throw failure
+        }
+
+// The database commit succeeded. Original files are no longer needed.
+        cleanupFileBackups(fileReplacements)
 
         // Remove obsolete local lyrics files only after the database update.
         for (old in existing.values) {
@@ -591,7 +618,7 @@ class IncomingLyricsTransferCoordinator(
     private fun installAtomically(
         source: File,
         target: File
-    ) {
+    ): LyricsFileReplacement {
         require(source.isFile) {
             "Staged lyrics file is missing."
         }
@@ -606,6 +633,10 @@ class IncomingLyricsTransferCoordinator(
         val replacement = File(parent, "${target.name}.incoming")
         val backup = File(parent, "${target.name}.backup")
 
+        require(!backup.exists()) {
+            "An unfinished lyrics backup already exists: ${backup.name}"
+        }
+
         source.copyTo(replacement, overwrite = true)
 
         if (!hashingService.computeSha256(replacement)
@@ -615,21 +646,60 @@ class IncomingLyricsTransferCoordinator(
             error("Staged lyrics copy verification failed.")
         }
 
-        if (backup.exists()) backup.delete()
-
         val hadOriginal = target.exists()
+
         if (hadOriginal && !target.renameTo(backup)) {
             replacement.delete()
             error("Could not preserve the previous lyrics file.")
         }
 
         if (!replacement.renameTo(target)) {
-            if (hadOriginal) backup.renameTo(target)
+            if (hadOriginal && !backup.renameTo(target)) {
+                error("Installation failed and the previous lyrics file could not be restored.")
+            }
+
             replacement.delete()
             error("Could not install the new lyrics file.")
         }
 
-        backup.delete()
+        return LyricsFileReplacement(
+            target = target,
+            backup = backup,
+            hadOriginal = hadOriginal
+        )
+    }
+
+    private fun rollbackFileReplacements(
+        replacements: List<LyricsFileReplacement>
+    ) {
+        for (replacement in replacements.asReversed()) {
+            if (replacement.target.exists()) {
+                check(replacement.target.delete()) {
+                    "Could not remove failed replacement: ${replacement.target.name}"
+                }
+            }
+
+            if (replacement.hadOriginal) {
+                check(
+                    replacement.backup.exists() &&
+                            replacement.backup.renameTo(replacement.target)
+                ) {
+                    "Could not restore original lyrics file: ${replacement.target.name}"
+                }
+            }
+        }
+    }
+
+
+
+    private fun cleanupFileBackups(
+        replacements: List<LyricsFileReplacement>
+    ) {
+        for (replacement in replacements) {
+            if (replacement.backup.exists()) {
+                replacement.backup.delete()
+            }
+        }
     }
 
     private fun isSafeLyricsFilename(name: String): Boolean {
