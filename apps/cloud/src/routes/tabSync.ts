@@ -705,12 +705,6 @@ export function createTabSyncRouter(
         if (file.part_count !== 1 || file.parts.length !== 1) {
           throw new AppError(400, "VALIDATION_FAILED", "Invalid lyrics transfer parts");
         }
-
-        await verifyRawAsset(
-          config,
-          file.parts[0].public_id,
-          file.size_bytes,
-        );
       }
 
       await verifyRawAssets(config, transfer.files.map((file) => ({
