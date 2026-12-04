@@ -30,7 +30,7 @@ export function createPlaybackRouter(
     "/:id/status",
     createPlaybackAuth(config, "status:read", authenticate),
     asyncHandler(async (req, res) => {
-      const deviceId = String(req.params.id);
+      const deviceId = String(req.params.id).toLowerCase();
 
       if (!req.serviceAuth) {
         await loadLiveDeviceAndMembership(
@@ -79,7 +79,7 @@ export function createPlaybackRouter(
     "/:id/commands",
     createPlaybackAuth(config, "playback:control", authenticate),
     asyncHandler(async (req, res) => {
-      const deviceId = String(req.params.id);
+      const deviceId = String(req.params.id).toLowerCase();
 
       if (!req.serviceAuth) {
         await loadLiveDeviceAndMembership(

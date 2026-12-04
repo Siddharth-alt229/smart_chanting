@@ -630,6 +630,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: Device not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 
   /devices/{id}/commands:
     post:
@@ -672,7 +677,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
         "409":
-          description: Tablet offline or command ID already pending
+          description: Tablet offline or duplicate pending command ID (DUPLICATE_COMMAND_ID)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -693,6 +698,11 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
         "504":
           description: Tablet did not acknowledge the command within five seconds
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: Device not found
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
