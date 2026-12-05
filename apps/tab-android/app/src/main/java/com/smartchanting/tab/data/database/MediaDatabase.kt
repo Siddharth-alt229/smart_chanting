@@ -700,6 +700,34 @@ interface MediaDao {
         )
     }
 
+    @Transaction
+    suspend fun markIncomingLyricsConverged(
+        trackId: String,
+        cloudLyricsJson: String,
+        cloudLyricsRevision: Long
+    ) {
+        val track = getTrackById(trackId)
+            ?: error("Track disappeared during lyrics convergence.")
+
+        // Preserve the existing local rows and file paths. Only mark their
+        // current contents as matching the newly received cloud state.
+        for (entry in getLyricsForTrack(trackId)) {
+            upsertLyrics(
+                entry.copy(
+                    cloudSha256 = entry.sha256,
+                    cloudFilename = entry.filename
+                )
+            )
+        }
+
+        updateTrack(
+            track.copy(
+                cloudLyricsJson = cloudLyricsJson,
+                cloudLyricsRevision = cloudLyricsRevision
+            )
+        )
+    }
+
     @Query(
         """
     UPDATE tracks

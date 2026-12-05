@@ -398,6 +398,28 @@ class IncomingLyricsTransferCoordinator(
             return
         }
 
+        if (
+            convergeIfLocalLyricsMatch(
+                trackId = track.id,
+                cloudLyricsJson = metadata.lyricsJson,
+                cloudLyricsRevision = metadata.revision
+            )
+        ) {
+            // The tablet already has exactly the desired lyrics. The cloud
+            // baseline is now advanced, so finish the transfer acknowledgement.
+            saveState(
+                transfer,
+                STATE_ACK_PENDING,
+                transfer.stagedFilesJson,
+                null
+            )
+
+            acknowledge(
+                dao.getIncomingLyricsTransfer(transferId) ?: transfer
+            )
+            return
+        }
+
         if (hasUnpushedLocalLyricsChanges(track.id)) {
             saveState(
                 transfer,
@@ -582,6 +604,38 @@ class IncomingLyricsTransferCoordinator(
         return localEntries != installedBaseline
     }
 
+    private suspend fun convergeIfLocalLyricsMatch(
+        trackId: String,
+        cloudLyricsJson: String,
+        cloudLyricsRevision: Long
+    ): Boolean {
+        val localEntries = dao.getLyricsForTrack(trackId)
+            .sortedBy { it.lang }
+            .map {
+                CloudLyricsMetadata(
+                    lang = it.lang,
+                    filename = it.filename,
+                    sha256 = it.sha256
+                )
+            }
+
+        val incomingEntries =
+            json.decodeFromString<List<CloudLyricsMetadata>>(
+                cloudLyricsJson
+            ).sortedBy { it.lang }
+
+        if (localEntries != incomingEntries) {
+            return false
+        }
+
+        dao.markIncomingLyricsConverged(
+            trackId = trackId,
+            cloudLyricsJson = json.encodeToString(incomingEntries),
+            cloudLyricsRevision = cloudLyricsRevision
+        )
+
+        return true
+    }
 
     private suspend fun installIfComplete(
         trackId: String,
@@ -826,6 +880,17 @@ class IncomingLyricsTransferCoordinator(
 
         require(desired.size <= 3) {
             "Cloud track update contains more than three lyrics files."
+        }
+
+        if (
+            convergeIfLocalLyricsMatch(
+                trackId = track.id,
+                cloudLyricsJson = metadata.lyricsJson,
+                cloudLyricsRevision = metadata.revision
+            )
+        ) {
+            dao.deleteIncomingLyricsMetadata(cloudTrackId)
+            return
         }
 
         val storage = storageManager.checkStorageAvailability()
