@@ -341,10 +341,23 @@ class LyricsTransferCoordinator(
 
         val desiredJson = json.encodeToString(desired)
 
+        val latestIncomingBaseline =
+            dao.getLatestIncomingLyricsBaseline(cloudTrackId)
+
+        val baselineJson =
+            if (
+                latestIncomingBaseline != null &&
+                latestIncomingBaseline.revision >= track.cloudLyricsRevision
+            ) {
+                latestIncomingBaseline.lyricsJson
+            } else {
+                track.cloudLyricsJson
+            }
+
         val cloudBaseline =
             json.decodeFromString<List<CloudLyricsMetadata>>(
-                track.cloudLyricsJson
-            )
+                baselineJson
+            ).sortedBy { it.lang }
 
         // If local state has returned to the last cloud-accepted state,
         // there is nothing to send.

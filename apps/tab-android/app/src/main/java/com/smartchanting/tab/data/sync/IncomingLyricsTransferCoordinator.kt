@@ -379,17 +379,21 @@ class IncomingLyricsTransferCoordinator(
             return
         }
 
-        if (metadata.revision < track.cloudLyricsRevision) {
+        val latestKnownLyricsRevision = maxOf(
+            track.cloudLyricsRevision,
+            dao.getLatestIncomingLyricsRevision(transfer.cloudTrackId) ?: 0L
+        )
+
+        if (metadata.revision < latestKnownLyricsRevision) {
             saveState(
                 transfer,
                 STATE_SUPERSEDED,
                 transfer.stagedFilesJson,
-                "Transfer metadata is older than the installed cloud lyrics revision."
+                "Transfer metadata is older than the latest received cloud lyrics revision."
             )
 
             dao.deleteIncomingLyricsTransferMetadata(transfer.transferId)
 
-            // This also removes its staging directory when storage is available.
             cleanupSupersededTransfers(transfer.cloudTrackId)
             return
         }
@@ -567,9 +571,22 @@ class IncomingLyricsTransferCoordinator(
                 )
             }
 
+        val latestIncomingBaseline =
+            dao.getLatestIncomingLyricsBaseline(track.cloudTrackId ?: return false)
+
+        val baselineJson =
+            if (
+                latestIncomingBaseline != null &&
+                latestIncomingBaseline.revision >= track.cloudLyricsRevision
+            ) {
+                latestIncomingBaseline.lyricsJson
+            } else {
+                track.cloudLyricsJson
+            }
+
         val cloudBaseline =
             json.decodeFromString<List<CloudLyricsMetadata>>(
-                track.cloudLyricsJson
+                baselineJson
             ).sortedBy { it.lang }
 
         return localEntries != cloudBaseline

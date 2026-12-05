@@ -890,6 +890,28 @@ interface MediaDao {
         cloudTrackId: String
     ): Long?
 
+    @Query(
+        """
+    SELECT lyrics_json, revision
+    FROM (
+        SELECT lyrics_json, revision
+        FROM incoming_lyrics_metadata
+        WHERE cloud_track_id = :cloudTrackId
+
+        UNION ALL
+
+        SELECT lyrics_json, revision
+        FROM incoming_lyrics_transfer_metadata
+        WHERE cloud_track_id = :cloudTrackId
+    )
+    ORDER BY revision DESC
+    LIMIT 1
+    """
+    )
+    suspend fun getLatestIncomingLyricsBaseline(
+        cloudTrackId: String
+    ): IncomingLyricsBaselineRow?
+
     @Transaction
     suspend fun ignoreLyricsTransferJob(
         jobId: String,
@@ -907,6 +929,13 @@ interface MediaDao {
         markSyncOperationConfirmed(opId)
     }
 }
+
+data class IncomingLyricsBaselineRow(
+    @ColumnInfo(name = "lyrics_json")
+    val lyricsJson: String,
+
+    val revision: Long
+)
 
 @Database(
     entities = [
