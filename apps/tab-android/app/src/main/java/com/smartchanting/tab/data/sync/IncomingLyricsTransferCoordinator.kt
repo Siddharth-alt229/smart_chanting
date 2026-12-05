@@ -555,7 +555,7 @@ class IncomingLyricsTransferCoordinator(
         val cloudBaseline =
             json.decodeFromString<List<CloudLyricsMetadata>>(
                 track.cloudLyricsJson
-            )
+            ).sortedBy { it.lang }
 
         return localEntries != cloudBaseline
     }
@@ -848,6 +848,10 @@ class IncomingLyricsTransferCoordinator(
             STATE_ACKNOWLEDGED,
             transfer.stagedFilesJson,
             null
+        )
+
+        dao.deleteIncomingLyricsTransferMetadata(
+            transfer.transferId
         )
 
         val storage = storageManager.checkStorageAvailability()
