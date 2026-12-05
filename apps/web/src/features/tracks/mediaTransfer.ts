@@ -271,7 +271,7 @@ export async function uploadNewTrack(
         }
 
         const form = new FormData();
-        form.append("file", part.blob, `${part.file_name}.part-${part.n}`);
+        form.append("file", part.blob, part.file_name);
         form.append("api_key", String(signature.api_key));
         form.append("timestamp", String(signature.timestamp));
         form.append("signature", signature.signature);

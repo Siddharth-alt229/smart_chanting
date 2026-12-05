@@ -117,7 +117,14 @@ export async function verifyRawAssets(
           422,
           "VALIDATION_FAILED",
           "Cloudinary part metadata does not match the declared upload",
-          { public_id: expected.publicId },
+          {
+            public_id: expected.publicId,
+            found: Boolean(actual),
+            expected_bytes: expected.expectedBytes,
+            actual_bytes: actual?.bytes ?? null,
+            expected_type: "private",
+            actual_type: actual?.type ?? null,
+          },
         );
       }
     }
