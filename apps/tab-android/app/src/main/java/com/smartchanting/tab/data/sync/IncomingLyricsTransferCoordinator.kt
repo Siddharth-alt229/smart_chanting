@@ -595,38 +595,89 @@ class IncomingLyricsTransferCoordinator(
         val fileReplacements = mutableListOf<LyricsFileReplacement>()
 
         val unchangedFiles = mutableMapOf<String, File>()
+        val fallbackFiles = mutableMapOf<String, File>()
 
         for (item in desired) {
             if (stagedByName.containsKey(item.filename)) continue
 
-            val old = existing[item.lang] ?: return false
+            val old = existing[item.lang]
 
-            val candidate = resolveLibraryFile(
-                libraryRoot,
-                old.localFilePath
-            )
-
-            if (!candidate.isFile) return false
-
-            val actualHash = hashingService.computeSha256(candidate)
-
-            if (!actualHash.equals(item.sha256, ignoreCase = true)) {
-                return false
+            val candidate = old?.let {
+                resolveLibraryFile(
+                    libraryRoot,
+                    it.localFilePath
+                )
             }
 
-            unchangedFiles[item.lang] = candidate
+            val existingFileMatches = candidate?.let { file ->
+                if (!file.isFile) {
+                    false
+                } else {
+                    hashingService.computeSha256(file)
+                        .equals(item.sha256, ignoreCase = true)
+                }
+            } ?: false
+
+            if (existingFileMatches) {
+                unchangedFiles[item.lang] = candidate!!
+                continue
+            }
+
+            // The tablet doesn't have the desired file locally.
+            // Fetch it directly from the cloud using its signed URL.
+            val token = obtainAccessToken()
+
+            val download = api.getLyricsDownloadUrl(
+                deviceId = dao.getTrackById(trackId)?.deviceId
+                    ?: error("Track device ID is missing."),
+                trackId = transfer.cloudTrackId,
+                filename = item.filename,
+                accessToken = token
+            )
+
+            require(download.filename == item.filename) {
+                "Cloud returned an unexpected lyrics filename."
+            }
+
+            val relativePath =
+                "incoming_lyrics/${transfer.transferId}/fallback_${item.lang}_${item.filename}"
+
+            val destination = resolveStagingFile(
+                stagingRoot,
+                relativePath
+            )
+
+            api.downloadSignedFile(
+                url = download.url,
+                destination = destination
+            )
+
+            require(destination.length() in 1..MAX_LYRICS_BYTES) {
+                "Downloaded lyrics file has an invalid size: ${item.filename}."
+            }
+
+            val actualHash = hashingService.computeSha256(destination)
+
+            require(actualHash.equals(item.sha256, ignoreCase = true)) {
+                "SHA-256 mismatch for fallback lyrics file: ${item.filename}."
+            }
+
+            fallbackFiles[item.lang] = destination
         }
     try {
         for (item in desired) {
             val old = existing[item.lang]
             val stagedFile = stagedByName[item.filename]
+            val fallbackFile = fallbackFiles[item.lang]
 
             val localFile: File
             val relativePath: String
 
-            if (stagedFile != null) {
-                require(stagedFile.sha256.equals(item.sha256, ignoreCase = true)) {
-                    "Staged file hash does not match metadata for ${item.filename}."
+            if (stagedFile != null || fallbackFile != null) {
+                require(
+                    stagedFile?.sha256?.equals(item.sha256, ignoreCase = true) == true
+                ) {
+                    "SHA-256 mismatch for lyrics file: ${item.filename}."
                 }
 
                 val extension = item.filename.substringAfterLast('.').lowercase()
@@ -641,10 +692,14 @@ class IncomingLyricsTransferCoordinator(
                     ext = extension
                 )
 
-                val source = resolveStagingFile(
-                    stagingRoot,
-                    stagedFile.relativePath
-                )
+                val source = if (stagedFile != null) {
+                    resolveStagingFile(
+                        stagingRoot,
+                        stagedFile.relativePath
+                    )
+                } else {
+                    fallbackFile!!
+                }
 
                 fileReplacements += installAtomically(source, target)
 
