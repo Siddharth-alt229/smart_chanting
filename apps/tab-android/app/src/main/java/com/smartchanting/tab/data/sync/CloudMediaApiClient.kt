@@ -69,6 +69,21 @@ class CloudMediaApiClient(
         return executeJson(request)
     }
 
+    suspend fun getDeviceTracks(
+        deviceId: String,
+        accessToken: String
+    ): DeviceTracksResponse {
+        val encodedDeviceId = Uri.encode(deviceId)
+
+        val request = Request.Builder()
+            .url("$baseUrl/devices/$encodedDeviceId/tracks")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+
+        return executeJson(request)
+    }
+
     suspend fun acknowledgeTransfer(
         transferId: String,
         files: List<TransferAckFile>,

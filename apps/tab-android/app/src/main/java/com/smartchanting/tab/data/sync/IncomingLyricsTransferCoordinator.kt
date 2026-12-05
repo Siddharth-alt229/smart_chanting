@@ -379,6 +379,21 @@ class IncomingLyricsTransferCoordinator(
             return
         }
 
+        if (metadata.revision < track.cloudLyricsRevision) {
+            saveState(
+                transfer,
+                STATE_SUPERSEDED,
+                transfer.stagedFilesJson,
+                "Transfer metadata is older than the installed cloud lyrics revision."
+            )
+
+            dao.deleteIncomingLyricsTransferMetadata(transfer.transferId)
+
+            // This also removes its staging directory when storage is available.
+            cleanupSupersededTransfers(transfer.cloudTrackId)
+            return
+        }
+
         if (hasUnpushedLocalLyricsChanges(track.id)) {
             saveState(
                 transfer,
@@ -786,8 +801,7 @@ class IncomingLyricsTransferCoordinator(
             return
         }
 
-// Compare against lyrics revisions, not the general track revision.
-// A title or voice-alias update must not invalidate pending lyrics.
+        // Compare against lyrics revisions, not the general track revision.
         val latestLyricsRevision = maxOf(
             track.cloudLyricsRevision,
             dao.getLatestIncomingLyricsRevision(cloudTrackId) ?: 0L
@@ -798,60 +812,134 @@ class IncomingLyricsTransferCoordinator(
         val desired = json.decodeFromString<List<CloudLyricsMetadata>>(
             metadata.lyricsJson
         )
-        val existing = dao.getLyricsForTrack(track.id).associateBy { it.lang }
 
-        // Do not apply metadata that requires a file we do not have yet.
-        for (item in desired) {
-            val old = existing[item.lang] ?: return
-            val file = try {
-                val storage = storageManager.checkStorageAvailability()
-
-                if (storage !is StorageAvailability.Available) return
-
-                resolveLibraryFile(
-                    storage.libraryRootDir,
-                    old.localFilePath
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                return
-            }
-
-            if (!file.isFile) return
-            if (!hashingService.computeSha256(file)
-                    .equals(item.sha256, ignoreCase = true)
-            ) return
+        require(desired.size <= 3) {
+            "Cloud track update contains more than three lyrics files."
         }
 
         val storage = storageManager.checkStorageAvailability()
         if (storage !is StorageAvailability.Available) return
 
-        val rows = desired.map { item ->
-            val old = existing.getValue(item.lang)
-            old.copy(
-                filename = item.filename,
-                cloudSha256 = item.sha256,
-                cloudFilename = item.filename,
+        val existing = dao.getLyricsForTrack(track.id).associateBy { it.lang }
+
+        // This folder is temporary and is not registered as a server transfer.
+        val temporaryTransferId = "metadata-${idGenerator.newId()}"
+        val stagedFiles = mutableListOf<IncomingStagedLyricsFile>()
+
+        try {
+            var accessToken: String? = null
+
+            for ((index, item) in desired.withIndex()) {
+                val old = existing[item.lang]
+
+                val currentFile = old?.let {
+                    try {
+                        resolveLibraryFile(
+                            storage.libraryRootDir,
+                            it.localFilePath
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+
+                val currentFileMatches = currentFile?.let { file ->
+                    file.isFile &&
+                            hashingService.computeSha256(file)
+                                .equals(item.sha256, ignoreCase = true)
+                } ?: false
+
+                // installIfComplete() can retain this file without downloading it.
+                if (currentFileMatches) continue
+
+                if (accessToken == null) {
+                    accessToken = obtainAccessToken()
+                }
+
+                val download = api.getLyricsDownloadUrl(
+                    deviceId = track.deviceId,
+                    trackId = cloudTrackId,
+                    filename = item.filename,
+                    accessToken = accessToken!!
+                )
+
+                require(download.filename == item.filename) {
+                    "Cloud returned an unexpected lyrics filename."
+                }
+
+                val extension = item.filename
+                    .substringAfterLast('.', "")
+                    .lowercase()
+
+                require(extension == "txt" || extension == "md") {
+                    "Unsupported lyrics extension: ${item.filename}"
+                }
+
+                // Do not use the remote filename as a local path.
+                val relativePath =
+                    "incoming_lyrics/$temporaryTransferId/fallback_$index.$extension"
+
+                val destination = resolveStagingFile(
+                    storage.stagingRootDir,
+                    relativePath
+                )
+
+                api.downloadSignedFile(
+                    url = download.url,
+                    destination = destination
+                )
+
+                require(destination.length() in 1..MAX_LYRICS_BYTES) {
+                    "Downloaded lyrics file has an invalid size: ${item.filename}."
+                }
+
+                val actualHash = hashingService.computeSha256(destination)
+
+                require(actualHash.equals(item.sha256, ignoreCase = true)) {
+                    "SHA-256 mismatch for downloaded lyrics file: ${item.filename}."
+                }
+
+                stagedFiles += IncomingStagedLyricsFile(
+                    name = item.filename,
+                    sha256 = actualHash,
+                    relativePath = relativePath
+                )
+            }
+
+            // installIfComplete() only needs the transfer ID and staged manifest.
+            // This synthetic object is never inserted into the transfer table.
+            val temporaryTransfer = IncomingLyricsTransferEntity(
+                transferId = temporaryTransferId,
+                cloudTrackId = cloudTrackId,
+                state = STATE_STAGED,
+                stagedFilesJson = json.encodeToString(stagedFiles),
+                lastError = null,
+                createdAt = Instant.now().toString(),
                 updatedAt = Instant.now().toString()
             )
-        }
 
-        dao.applyIncomingLyricsUpdate(
-            trackId = track.id,
-            entries = rows,
-            cloudLyricsJson = metadata.lyricsJson,
-            cloudLyricsRevision = metadata.revision
-        )
+            val installed = installIfComplete(
+                trackId = track.id,
+                transfer = temporaryTransfer,
+                metadataJson = metadata.lyricsJson,
+                metadataRevision = metadata.revision,
+                libraryRoot = storage.libraryRootDir,
+                stagingRoot = storage.stagingRootDir
+            )
 
-        dao.deleteIncomingLyricsMetadata(cloudTrackId)
-
-        for (old in existing.values) {
-            if (desired.none { it.lang == old.lang }) {
-                runCatching {
-                    resolveLibraryFile(storage.libraryRootDir, old.localFilePath).delete()
-                }
+            if (installed) {
+                dao.deleteIncomingLyricsMetadata(cloudTrackId)
             }
+        } finally {
+            // The installed files have already been copied into the library.
+            // If installation failed, the durable metadata row remains and the
+            // next recovery pass can download the missing files again.
+            resolveStagingFile(
+                storage.stagingRootDir,
+                "incoming_lyrics/$temporaryTransferId"
+            ).deleteRecursively()
         }
     }
 

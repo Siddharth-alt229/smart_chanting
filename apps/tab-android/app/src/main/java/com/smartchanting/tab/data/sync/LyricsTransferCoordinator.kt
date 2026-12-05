@@ -24,6 +24,12 @@ data class CloudLyricsMetadata(
     val sha256: String
 )
 
+enum class LyricsRebuildResult {
+    REBUILT,
+    LIMIT_REACHED,
+    NOT_FOUND
+}
+
 @Serializable
 private data class LyricsUploadFile(
     val lang: String,
@@ -77,6 +83,224 @@ class LyricsTransferCoordinator(
      * Call after a local lyrics change, or after a track receives its
      * cloudTrackId. Unregistered tracks are deliberately left untouched.
      */
+
+    suspend fun rebuildFailedQueuedOperation(
+        failedOpId: String,
+        cloudTrackId: String
+    ): LyricsRebuildResult {
+        val job = dao.getLyricsTransferJobByOpId(failedOpId)
+            ?: return LyricsRebuildResult.NOT_FOUND
+
+        if (
+            job.state != STATE_QUEUED ||
+            job.cloudTrackId != cloudTrackId
+        ) {
+            return LyricsRebuildResult.NOT_FOUND
+        }
+
+        if (job.rebuildAttempts >= MAX_AUTOMATIC_REBUILDS) {
+            return LyricsRebuildResult.LIMIT_REACHED
+        }
+
+        val track = dao.getTrackById(job.trackId)
+            ?: return LyricsRebuildResult.NOT_FOUND
+
+        val accessToken = obtainAccessToken()
+
+        val cloudTrack = api.getDeviceTracks(
+            deviceId = track.deviceId,
+            accessToken = accessToken
+        ).tracks.firstOrNull { it.id == cloudTrackId }
+            ?: return LyricsRebuildResult.NOT_FOUND
+
+        // Use the latest server state, not tracks.cloudLyricsJson.
+        val cloudBaseline = cloudTrack.lyrics.sortedBy { it.lang }
+
+        val localEntries = dao.getLyricsForTrack(job.trackId)
+            .sortedBy { it.lang }
+
+        val desired = localEntries.map {
+            CloudLyricsMetadata(
+                lang = it.lang,
+                filename = it.filename,
+                sha256 = it.sha256
+            )
+        }
+
+        val desiredJson = json.encodeToString(desired)
+        val baselineByLang = cloudBaseline.associateBy { it.lang }
+
+        // Upload only local files that differ from the current cloud state.
+        // Removals are represented by their absence from the complete desired list.
+        val entriesToUpload = localEntries.filter { entry ->
+            val current = CloudLyricsMetadata(
+                lang = entry.lang,
+                filename = entry.filename,
+                sha256 = entry.sha256
+            )
+
+            baselineByLang[entry.lang] != current
+        }
+
+        val uploadFiles = if (entriesToUpload.isEmpty()) {
+            emptyList()
+        } else {
+            val storage = storageManager.checkStorageAvailability()
+
+            if (storage !is StorageAvailability.Available) {
+                throw IllegalStateException(
+                    "Removable microSD card is unavailable."
+                )
+            }
+
+            entriesToUpload.map { entry ->
+                val file = resolveLyricsFile(
+                    storage.libraryRootDir,
+                    entry.localFilePath
+                )
+
+                require(file.isFile) {
+                    "Local lyrics file is missing: ${entry.filename}"
+                }
+
+                val actualSha = hashingService.computeSha256(file)
+
+                require(actualSha.equals(entry.sha256, ignoreCase = true)) {
+                    "Lyrics file changed unexpectedly: ${entry.filename}"
+                }
+
+                LyricsUploadFile(
+                    lang = entry.lang,
+                    filename = entry.filename,
+                    sha256 = actualSha,
+                    relativePath = entry.localFilePath
+                )
+            }
+        }
+
+        require(uploadFiles.size <= 3)
+
+        val uploadFilesJson = json.encodeToString(uploadFiles)
+
+        var newTransferId: String? = null
+        var newExpiresAt: String? = null
+
+        // An empty upload list means this is a removal-only update.
+        if (uploadFiles.isNotEmpty()) {
+            val storage = storageManager.checkStorageAvailability()
+
+            if (storage !is StorageAvailability.Available) {
+                throw IllegalStateException(
+                    "Removable microSD card is unavailable."
+                )
+            }
+
+            val transfer = api.createLyricsTransfer(
+                trackId = cloudTrackId,
+                files = uploadFiles.map { item ->
+                    val file = resolveLyricsFile(
+                        storage.libraryRootDir,
+                        item.relativePath
+                    )
+
+                    require(file.isFile) {
+                        "Lyrics file not found: ${item.filename}"
+                    }
+
+                    val actualSha = hashingService.computeSha256(file)
+
+                    require(actualSha.equals(item.sha256, ignoreCase = true)) {
+                        "Lyrics file changed unexpectedly: ${item.filename}"
+                    }
+
+                    LyricsTransferFileRequest(
+                        lang = item.lang,
+                        filename = item.filename,
+                        sizeBytes = file.length(),
+                        sha256 = actualSha
+                    )
+                },
+                accessToken = accessToken
+            )
+
+            val signatures = transfer.uploads.associateBy {
+                it.lang to it.filename
+            }
+
+            require(signatures.size == uploadFiles.size) {
+                "Cloud service returned an incomplete lyrics upload signature list."
+            }
+
+            for (item in uploadFiles) {
+                val signature = signatures[item.lang to item.filename]
+                    ?: error("Missing upload signature for ${item.filename}")
+
+                val file = resolveLyricsFile(
+                    storage.libraryRootDir,
+                    item.relativePath
+                )
+
+                require(file.isFile) {
+                    "Local lyrics file is missing: ${item.filename}"
+                }
+
+                val actualSha = hashingService.computeSha256(file)
+
+                require(actualSha.equals(item.sha256, ignoreCase = true)) {
+                    "Lyrics file changed unexpectedly: ${item.filename}"
+                }
+
+                api.uploadLyricsFile(signature, file)
+            }
+
+            val completion = api.completeLyricsTransfer(
+                transferId = transfer.transferId,
+                accessToken = accessToken
+            )
+
+            require(completion.status == "ready") {
+                "Cloud lyrics transfer did not become ready."
+            }
+
+            newTransferId = transfer.transferId
+            newExpiresAt = transfer.expiresAt
+        }
+
+        val newOpId = idGenerator.newId()
+
+        val payload = buildString {
+            append("{")
+            append("\"track_id\":")
+            append(json.encodeToString(cloudTrackId))
+            append(",\"lyrics\":")
+            append(json.encodeToString(desired))
+
+            if (newTransferId != null) {
+                append(",\"transfer_id\":")
+                append(json.encodeToString(newTransferId))
+            }
+
+            append("}")
+        }
+
+        // This is the commit point: the pending operation and its job are
+        // replaced together, with the old operation's created_at unchanged.
+        dao.replaceQueuedLyricsOperationAtomically(
+            jobId = job.jobId,
+            oldOpId = failedOpId,
+            newOpId = newOpId,
+            payloadJson = payload,
+            desiredLyricsJson = desiredJson,
+            uploadFilesJson = uploadFilesJson,
+            transferId = newTransferId,
+            expiresAt = newExpiresAt,
+            rebuildAttempts = job.rebuildAttempts + 1,
+            updatedAt = Instant.now().toString()
+        )
+
+        return LyricsRebuildResult.REBUILT
+    }
+
     suspend fun syncTrack(trackId: String) {
         val track = dao.getTrackById(trackId) ?: return
 
@@ -497,5 +721,6 @@ class LyricsTransferCoordinator(
         private const val STATE_QUEUED = "QUEUED"
         private const val STATE_COMPLETE = "COMPLETE"
         private const val STATE_IGNORED = "IGNORED"
+        private const val MAX_AUTOMATIC_REBUILDS = 3
     }
 }

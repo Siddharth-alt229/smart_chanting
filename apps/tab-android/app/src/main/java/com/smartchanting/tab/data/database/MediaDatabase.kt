@@ -208,7 +208,10 @@ data class LyricsTransferJobEntity(
     val createdAt: String,
 
     @ColumnInfo(name = "updated_at")
-    val updatedAt: String
+    val updatedAt: String,
+
+    @ColumnInfo(name = "rebuild_attempts")
+    val rebuildAttempts: Int = 0
 )
 
 @Entity(
@@ -346,6 +349,89 @@ interface MediaDao {
     suspend fun deleteSupersededIncomingLyricsTransferMetadata(
         cloudTrackId: String
     )
+
+    @Query(
+        """
+    UPDATE sync_operations
+    SET op_id = :newOpId,
+        payload_json = :payloadJson
+    WHERE op_id = :oldOpId
+      AND status = 'PENDING'
+    """
+    )
+    suspend fun replacePendingSyncOperation(
+        oldOpId: String,
+        newOpId: String,
+        payloadJson: String
+    ): Int
+
+    @Query(
+        """
+    UPDATE lyrics_transfer_jobs
+    SET op_id = :newOpId,
+        desired_lyrics_json = :desiredLyricsJson,
+        upload_files_json = :uploadFilesJson,
+        transfer_id = :transferId,
+        expires_at = :expiresAt,
+        rebuild_attempts = :rebuildAttempts,
+        state = 'QUEUED',
+        updated_at = :updatedAt
+    WHERE job_id = :jobId
+      AND op_id = :oldOpId
+      AND state = 'QUEUED'
+    """
+    )
+    suspend fun replaceQueuedLyricsTransferJob(
+        jobId: String,
+        oldOpId: String,
+        newOpId: String,
+        desiredLyricsJson: String,
+        uploadFilesJson: String,
+        transferId: String?,
+        expiresAt: String?,
+        rebuildAttempts: Int,
+        updatedAt: String
+    ): Int
+
+    @Transaction
+    suspend fun replaceQueuedLyricsOperationAtomically(
+        jobId: String,
+        oldOpId: String,
+        newOpId: String,
+        payloadJson: String,
+        desiredLyricsJson: String,
+        uploadFilesJson: String,
+        transferId: String?,
+        expiresAt: String?,
+        rebuildAttempts: Int,
+        updatedAt: String
+    ) {
+        val operationUpdated = replacePendingSyncOperation(
+            oldOpId = oldOpId,
+            newOpId = newOpId,
+            payloadJson = payloadJson
+        )
+
+        check(operationUpdated == 1) {
+            "The stale lyrics outbox operation is no longer pending."
+        }
+
+        val jobUpdated = replaceQueuedLyricsTransferJob(
+            jobId = jobId,
+            oldOpId = oldOpId,
+            newOpId = newOpId,
+            desiredLyricsJson = desiredLyricsJson,
+            uploadFilesJson = uploadFilesJson,
+            transferId = transferId,
+            expiresAt = expiresAt,
+            rebuildAttempts = rebuildAttempts,
+            updatedAt = updatedAt
+        )
+
+        check(jobUpdated == 1) {
+            "The stale lyrics transfer job could not be replaced."
+        }
+    }
 
     @Query(
         """
@@ -835,7 +921,7 @@ interface MediaDao {
         IncomingLyricsTransferEntity::class,
         IncomingLyricsTransferMetadataEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class MediaDatabase : RoomDatabase() {
@@ -1020,6 +1106,16 @@ abstract class MediaDatabase : RoomDatabase() {
                         """
             ALTER TABLE tracks
             ADD COLUMN cloud_lyrics_revision INTEGER NOT NULL DEFAULT 0
+            """.trimIndent()
+                    )
+                }
+            },
+            object : Migration(6, 7) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+            ALTER TABLE lyrics_transfer_jobs
+            ADD COLUMN rebuild_attempts INTEGER NOT NULL DEFAULT 0
             """.trimIndent()
                     )
                 }

@@ -44,6 +44,59 @@ class TabletSyncEngine(
         encodeDefaults = true
     }
 
+    private data class RecoverableLyricsFailure(
+        val reason: String,
+        val opId: String,
+        val trackId: String
+    )
+
+    private fun parseRecoverableLyricsFailure(
+        error: CloudApiException
+    ): RecoverableLyricsFailure? {
+        if (error.statusCode != 400) return null
+
+        return try {
+            val root = json.parseToJsonElement(error.responseBody).jsonObject
+            val details = root["error"]
+                ?.jsonObject
+                ?.get("details")
+                ?.jsonObject
+                ?: return null
+
+            val reason = details["reason"]
+                ?.jsonPrimitive
+                ?.contentOrNull
+                ?: return null
+
+            if (
+                reason != "LYRICS_BASE_STALE" &&
+                reason != "LYRICS_TRANSFER_UNAVAILABLE"
+            ) {
+                return null
+            }
+
+            val opId = details["op_id"]
+                ?.jsonPrimitive
+                ?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
+
+            val trackId = details["track_id"]
+                ?.jsonPrimitive
+                ?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
+
+            RecoverableLyricsFailure(
+                reason = reason,
+                opId = opId,
+                trackId = trackId
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun pullCloudOperations() {
         var cursor = dao.getSyncState()?.lastCommittedSyncSeq ?: 0L
 
@@ -171,9 +224,76 @@ class TabletSyncEngine(
                     if (mapped.isEmpty()) break
 
                     val batch = mapped.take(MAX_OPERATIONS_PER_REQUEST)
-                    val response = pushWithAuthRetry(
-                        batch.map { it.second }
-                    )
+                    val response = try {
+                        pushWithAuthRetry(
+                            batch.map { it.second }
+                        )
+                    } catch (error: CloudApiException) {
+                        val failure = parseRecoverableLyricsFailure(error)
+
+                        if (failure == null) {
+                            preparationErrors +=
+                                "Cloud push failed (${error.statusCode}): " +
+                                        "the error is not an eligible lyrics-recovery case."
+                            break
+                        }
+
+                        // The failed op_id must belong to this batch. Never rebuild a different
+                        // pending operation based only on a server-provided track_id.
+                        val failedOperationInBatch = batch.any {
+                            it.second.opId == failure.opId &&
+                                    it.first.opType == "TRACK_LYRICS_UPDATE"
+                        }
+
+                        if (!failedOperationInBatch) {
+                            preparationErrors +=
+                                "Cloud reported a recoverable lyrics error for an operation " +
+                                        "that is not in the submitted batch."
+                            break
+                        }
+
+                        try {
+                            when (
+                                lyricsCoordinator.rebuildFailedQueuedOperation(
+                                    failedOpId = failure.opId,
+                                    cloudTrackId = failure.trackId
+                                )
+                            ) {
+                                LyricsRebuildResult.REBUILT -> {
+                                    // Reload the pending queue on the next iteration. The
+                                    // replacement occupies the same queue position, while
+                                    // all other operations retain their original op_ids.
+                                    batchCount++
+                                    continue
+                                }
+
+                                LyricsRebuildResult.LIMIT_REACHED -> {
+                                    preparationErrors +=
+                                        "Lyrics sync stopped: automatic recovery reached " +
+                                                "the limit of 3 rebuilds. Please review this track's " +
+                                                "lyrics and retry sync."
+                                    break
+                                }
+
+                                LyricsRebuildResult.NOT_FOUND -> {
+                                    preparationErrors +=
+                                        "Lyrics sync recovery could not find the matching " +
+                                                "pending operation or cloud track."
+                                    break
+                                }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (rebuildError: Exception) {
+                            preparationErrors +=
+                                "Lyrics sync recovery failed: " +
+                                        (rebuildError.message ?: "unknown error")
+                            break
+                        }
+
+                        // This line is unreachable after the when branches' break/continue.
+                        error("Unexpected lyrics recovery state.")
+                    }
 
                     val resultsById = response.results.associateBy { it.opId }
                     var missingResult = false

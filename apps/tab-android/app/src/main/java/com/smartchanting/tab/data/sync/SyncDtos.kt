@@ -103,6 +103,19 @@ data class SyncPullOperation(
     @SerialName("applied_at")
     val appliedAt: String? = null
 )
+
+@Serializable
+data class DeviceTracksResponse(
+    val tracks: List<DeviceTrackLyricsState>
+)
+
+@Serializable
+data class DeviceTrackLyricsState(
+    val id: String,
+    val lyrics: List<CloudLyricsMetadata> = emptyList(),
+    val revision: Long = 0L
+)
+
 @Serializable
 data class LyricsFileDownloadUrlResponse(
     val filename: String,
