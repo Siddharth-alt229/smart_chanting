@@ -824,7 +824,10 @@ class IncomingLyricsTransferCoordinator(
             dao.getLatestIncomingLyricsRevision(cloudTrackId) ?: 0L
         )
 
-        if (metadata.revision < latestLyricsRevision) return
+        if (metadata.revision < latestLyricsRevision) {
+            dao.deleteIncomingLyricsMetadata(cloudTrackId)
+            return
+        }
 
         val desired = json.decodeFromString<List<CloudLyricsMetadata>>(
             metadata.lyricsJson
