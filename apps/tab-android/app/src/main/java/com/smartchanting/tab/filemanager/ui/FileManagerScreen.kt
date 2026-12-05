@@ -64,12 +64,14 @@ fun FileManagerScreen(
     onBackToLauncher: () -> Unit
 ) {
     val viewModel = remember(session.deviceId, session.role) {
-        val db = MediaDatabase.build(context)
+        val app = context.applicationContext as SmartChantingApp
+        val dao = app.mediaDao
         val idGen = UuidV4IdGenerator()
         val storage = MediaStorageManager(context)
-        val outbox = LocalSyncOutboxRepository(db.mediaDao(), idGen)
+        val outbox = LocalSyncOutboxRepository(dao, idGen)
+
         val repo = MediaLibraryRepository(
-            dao = db.mediaDao(),
+            dao = dao,
             storageManager = storage,
             hashingService = HashingService(),
             metadataReader = MediaMetadataReader(),
@@ -77,17 +79,8 @@ fun FileManagerScreen(
             syncOutbox = outbox,
             canonicalDeviceId = session.deviceId
         )
-        val app = context.applicationContext as SmartChantingApp
 
-        val lyricsCoordinator = LyricsTransferCoordinator(
-            dao = db.mediaDao(),
-            storageManager = storage,
-            hashingService = HashingService(),
-            api = CloudMediaApiClient(),
-            authRepository = app.authRepository,
-            outbox = outbox,
-            idGenerator = idGen
-        )
+        val lyricsCoordinator = app.lyricsTransferCoordinator
         FileManagerViewModel(
             mediaLibrary = repo,
             storageManager = storage,
