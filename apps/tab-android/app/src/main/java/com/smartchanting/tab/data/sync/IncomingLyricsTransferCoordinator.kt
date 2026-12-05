@@ -859,10 +859,6 @@ class IncomingLyricsTransferCoordinator(
 
         val metadata = dao.getIncomingLyricsMetadata(cloudTrackId) ?: return
 
-        if (hasUnpushedLocalLyricsChanges(track.id)) {
-            return
-        }
-
         // Compare against lyrics revisions, not the general track revision.
         val latestLyricsRevision = maxOf(
             track.cloudLyricsRevision,
@@ -890,6 +886,10 @@ class IncomingLyricsTransferCoordinator(
             )
         ) {
             dao.deleteIncomingLyricsMetadata(cloudTrackId)
+            return
+        }
+
+        if (hasUnpushedLocalLyricsChanges(track.id)) {
             return
         }
 
