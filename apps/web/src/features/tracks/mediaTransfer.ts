@@ -1,6 +1,6 @@
-
 import { api } from "../../lib/api";
 import { sha256File } from "./lyricsTransfer";
+import { ApiError } from "../../lib/apiErrors";
 
 const MAX_TRACK_BYTES = 2 * 1024 ** 3;
 const MAX_PART_BYTES = 9 * 1024 ** 2;
@@ -307,10 +307,31 @@ export async function uploadNewTrack(
     // completed the transfer but the response did not reach the browser.
     completionAttempted = true;
 
-    const result = await api<{ transfer_id: string; status: "ready" }>(
-      `/devices/${device}/transfers/${encodeURIComponent(created.transfer_id)}/complete`,
-      { method: "POST" },
-    );
+    let result: { transfer_id: string; status: "ready" };
+
+    try {
+      result = await api<{ transfer_id: string; status: "ready" }>(
+        `/devices/${device}/transfers/${encodeURIComponent(created.transfer_id)}/complete`,
+        { method: "POST" },
+      );
+    } catch (error) {
+      // A definite client-side rejection means completion did not succeed.
+      // Network failures, server failures and potentially concurrent state
+      // changes must be preserved for later reconciliation.
+      const ambiguous =
+        !(error instanceof ApiError) ||
+        error.status === 0 ||
+        error.status === 408 ||
+        error.status === 409 ||
+        error.status === 429 ||
+        error.status >= 500;
+
+      if (!ambiguous) {
+        completionAttempted = false;
+      }
+
+      throw error;
+    }
 
     return {
       track_id: created.track_id,
