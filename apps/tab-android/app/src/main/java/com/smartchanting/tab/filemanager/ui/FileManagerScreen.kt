@@ -92,7 +92,9 @@ fun FileManagerScreen(
             mediaLibrary = repo,
             storageManager = storage,
             session = session,
-            lyricsTransferCoordinator = lyricsCoordinator
+            lyricsTransferCoordinator = lyricsCoordinator,
+            syncNow = { app.syncEngine.syncNow() },
+            hasNetwork = app::hasActiveNetwork
         )
     }
 
@@ -262,8 +264,11 @@ fun FileManagerScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = { viewModel.refreshStorageAndDownloads() }) {
-                    Text("Refresh SD")
+                OutlinedButton(
+                    enabled = !state.isRefreshing,
+                    onClick = { viewModel.refreshAll() }
+                ) {
+                    Text(if (state.isRefreshing) "Refreshing..." else "Refresh")
                 }
                 if (state.canMutate) {
                     Button(

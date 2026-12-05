@@ -1349,11 +1349,15 @@ export function createMediaRouter(config: AppConfig): Router {
           );
         }
 
+        const extension = file.name
+          .slice(file.name.lastIndexOf(".") + 1)
+          .toLowerCase();
+
         const publicId = [
           "smart-chanting",
           deviceId,
           transferId,
-          `${encodeURIComponent(file.name)}_${part.n}.bin`,
+          `${encodeURIComponent(file.name)}_${part.n}.bin.${extension}`,
         ].join("/");
 
         const signature = createRawUploadSignature(config, publicId);

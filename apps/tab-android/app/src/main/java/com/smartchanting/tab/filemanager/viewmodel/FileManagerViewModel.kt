@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import com.smartchanting.tab.data.sync.LyricsTransferCoordinator
+import com.smartchanting.tab.data.sync.SyncRunResult
 
 enum class LibraryTab {
     ALL_TRACKS,
@@ -63,6 +64,7 @@ data class FileManagerUiState(
     ),
     val downloadsEntries: List<File> = emptyList(),
     val canMutate: Boolean = false,
+    val isRefreshing: Boolean = false,
     val selectedTrackId: String? = null,
     val selectedAlbumId: String? = null,
     val noticeMessage: String? = null,
@@ -75,7 +77,9 @@ class FileManagerViewModel(
     private val mediaLibrary: MediaLibrary,
     private val storageManager: MediaStorageManager,
     private val session: ActiveSession,
-    private val lyricsTransferCoordinator: LyricsTransferCoordinator
+    private val lyricsTransferCoordinator: LyricsTransferCoordinator,
+    private val syncNow: suspend () -> SyncRunResult,
+    private val hasNetwork: () -> Boolean
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -113,6 +117,57 @@ class FileManagerViewModel(
                 storageStatus = status,
                 downloadsEntries = files
             )
+        }
+    }
+
+    fun refreshAll() {
+        if (_uiState.value.isRefreshing) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRefreshing = true,
+                    errorMessage = null,
+                    noticeMessage = null
+                )
+            }
+
+            try {
+                if (!hasNetwork()) {
+                    refreshStorageAndDownloads()
+                    _uiState.update {
+                        it.copy(errorMessage = "No network connection. Local storage was refreshed only.")
+                    }
+                    return@launch
+                }
+
+                val result = syncNow()
+                refreshStorageAndDownloads()
+
+                if (result.lyricsPreparationErrors.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            errorMessage = result.lyricsPreparationErrors.joinToString("\n"),
+                            noticeMessage = "Sync finished with errors."
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            noticeMessage = "Refresh complete. Pushed ${result.pushedOperations} operation(s)."
+                        )
+                    }
+                }
+            } catch (error: Exception) {
+                refreshStorageAndDownloads()
+                _uiState.update {
+                    it.copy(
+                        errorMessage = error.message ?: "Cloud refresh failed."
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(isRefreshing = false) }
+            }
         }
     }
 

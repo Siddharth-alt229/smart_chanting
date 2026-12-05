@@ -178,6 +178,7 @@ class TabletSyncEngine(
 
     suspend fun syncNow(): SyncRunResult =
         withContext(Dispatchers.IO) {
+            android.util.Log.e("TabletSyncDebug", "syncNow() ENTERED")
             mutex.withLock {
                 val preparationErrors = mutableListOf<String>()
 
@@ -226,76 +227,38 @@ class TabletSyncEngine(
                     if (mapped.isEmpty()) break
 
                     val batch = mapped.take(MAX_OPERATIONS_PER_REQUEST)
+                    android.util.Log.e(
+                        "TabletSyncDebug",
+                        "ABOUT TO PUSH ${batch.size} OPERATIONS"
+                    )
                     val response = try {
                         pushWithAuthRetry(
                             batch.map { it.second }
                         )
-                    } catch (error: CloudApiException) {
-                        val failure = parseRecoverableLyricsFailure(error)
+                    } catch (cancelled: CancellationException) {
+                        android.util.Log.e(
+                            "TabletSyncDebug",
+                            "PUSH CANCELLED",
+                            cancelled
+                        )
+                        throw cancelled
+                    } catch (error: Exception) {
+                        val apiError = error as? CloudApiException
 
-                        if (failure == null) {
-                            preparationErrors +=
-                                "Cloud push failed (${error.statusCode}): " +
-                                        "the error is not an eligible lyrics-recovery case."
-                            break
-                        }
-
-                        // The failed op_id must belong to this batch. Never rebuild a different
-                        // pending operation based only on a server-provided track_id.
-                        val failedOperationInBatch = batch.any {
-                            it.second.opId == failure.opId &&
-                                    it.first.opType == "TRACK_LYRICS_UPDATE"
-                        }
-
-                        if (!failedOperationInBatch) {
-                            preparationErrors +=
-                                "Cloud reported a recoverable lyrics error for an operation " +
-                                        "that is not in the submitted batch."
-                            break
-                        }
-
-                        try {
-                            when (
-                                lyricsCoordinator.rebuildFailedQueuedOperation(
-                                    failedOpId = failure.opId,
-                                    cloudTrackId = failure.trackId
-                                )
-                            ) {
-                                LyricsRebuildResult.REBUILT -> {
-                                    // Reload the pending queue on the next iteration. The
-                                    // replacement occupies the same queue position, while
-                                    // all other operations retain their original op_ids.
-                                    batchCount++
-                                    continue
-                                }
-
-                                LyricsRebuildResult.LIMIT_REACHED -> {
-                                    preparationErrors +=
-                                        "Lyrics sync stopped: automatic recovery reached " +
-                                                "the limit of 3 rebuilds. Please review this track's " +
-                                                "lyrics and retry sync."
-                                    break
-                                }
-
-                                LyricsRebuildResult.NOT_FOUND -> {
-                                    preparationErrors +=
-                                        "Lyrics sync recovery could not find the matching " +
-                                                "pending operation or cloud track."
-                                    break
-                                }
-                            }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (rebuildError: Exception) {
-                            preparationErrors +=
-                                "Lyrics sync recovery failed: " +
-                                        (rebuildError.message ?: "unknown error")
-                            break
-                        }
-
-                        // This line is unreachable after the when branches' break/continue.
-                        error("Unexpected lyrics recovery state.")
+                        android.util.Log.e(
+                            "TabletSyncDebug",
+                            "PUSH FAILED: status=${apiError?.statusCode}, " +
+                                    "message=${error.message}, " +
+                                    "body=${apiError?.responseBody}",
+                            error
+                        )
+                        throw error
                     }
+
+                    android.util.Log.e(
+                        "TabletSyncDebug",
+                        "PUSH RESPONSE RECEIVED: ${response.results.size} results"
+                    )
 
                     val resultsById = response.results.associateBy { it.opId }
                     var missingResult = false

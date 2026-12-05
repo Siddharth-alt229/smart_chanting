@@ -49,8 +49,16 @@ class MainActivity : ComponentActivity() {
                         monitor.register()
 
                         val observer = LifecycleEventObserver { _, event ->
-                            if (event == Lifecycle.Event.ON_START) {
-                                appViewModel.onForegrounded()
+                            when (event) {
+                                Lifecycle.Event.ON_START -> {
+                                    appViewModel.onForegrounded()
+                                }
+
+                                Lifecycle.Event.ON_STOP -> {
+                                    appViewModel.onBackgrounded()
+                                }
+
+                                else -> Unit
                             }
                         }
                         lifecycleOwner.lifecycle.addObserver(observer)

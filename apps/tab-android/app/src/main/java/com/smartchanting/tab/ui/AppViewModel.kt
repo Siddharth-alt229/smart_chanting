@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.isActive
 
 data class LoginFormState(
     val username: String = "",
@@ -55,6 +56,7 @@ class AppViewModel(
 
     private var rateLimitJob: Job? = null
     private var backoffJob: Job? = null
+    private var foregroundPollingJob: Job? = null
     private var currentBackoffSeconds: Int = INITIAL_BACKOFF_SECONDS
 
     private val deviceFetchMutex = Mutex()
@@ -150,6 +152,7 @@ class AppViewModel(
                     val onlineSession = authRepository.setOnlineStatus(true) ?: session.copy(isOnline = true)
                     TabConnectionService.startService(appContext)
                     _uiState.value = ScreenState.LoggedIn(session = onlineSession, statusNotice = null)
+                    startForegroundPolling()
                     triggerCoalescedDeviceFetch()
                     syncPendingOperations()
                 },
@@ -198,7 +201,30 @@ class AppViewModel(
         markOfflineAndScheduleBackoff()
     }
 
+    private fun startForegroundPolling() {
+        if (foregroundPollingJob?.isActive == true) return
+
+        foregroundPollingJob = viewModelScope.launch {
+            while (isActive) {
+                delay(30_000L)
+
+                if (
+                    _uiState.value is ScreenState.LoggedIn &&
+                    hasNetworkProvider()
+                ) {
+                    syncPendingOperations()
+                }
+            }
+        }
+    }
+
+    fun onBackgrounded() {
+        foregroundPollingJob?.cancel()
+        foregroundPollingJob = null
+    }
+
     fun onForegrounded() {
+        startForegroundPolling()
         viewModelScope.launch {
             if (_uiState.value !is ScreenState.LoggedIn) return@launch
             if (!hasNetworkProvider()) {

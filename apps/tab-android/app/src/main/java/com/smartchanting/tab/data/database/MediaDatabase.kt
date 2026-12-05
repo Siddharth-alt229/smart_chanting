@@ -745,11 +745,12 @@ interface MediaDao {
     )
     @Query(
         """
-    UPDATE tracks
-    SET cloud_track_id = :cloudTrackId
-    WHERE _id = :localTrackId
-      AND (cloud_track_id IS NULL OR cloud_track_id = :cloudTrackId)
-    """
+UPDATE tracks
+SET cloud_track_id = :cloudTrackId,
+    state = 'available'
+WHERE _id = :localTrackId
+  AND (cloud_track_id IS NULL OR cloud_track_id = :cloudTrackId)
+"""
     )
     suspend fun setTrackCloudId(
         localTrackId: String,
