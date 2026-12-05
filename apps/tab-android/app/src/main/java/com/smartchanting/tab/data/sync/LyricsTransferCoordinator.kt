@@ -341,6 +341,26 @@ class LyricsTransferCoordinator(
 
         val desiredJson = json.encodeToString(desired)
 
+        // First determine whether the user actually changed the tablet's
+// installed lyrics. A pending web update must not look like a local edit.
+        val installedBaseline =
+            json.decodeFromString<List<CloudLyricsMetadata>>(
+                track.cloudLyricsJson
+            ).sortedBy { it.lang }
+
+        if (desired == installedBaseline) {
+            if (
+                existingJob != null &&
+                existingJob.state != STATE_QUEUED &&
+                existingJob.state != STATE_TRANSFER_READY &&
+                existingJob.state != STATE_COMPLETE &&
+                existingJob.state != STATE_IGNORED
+            ) {
+                dao.deleteLyricsTransferJob(existingJob.jobId)
+            }
+            return
+        }
+
         val latestIncomingBaseline =
             dao.getLatestIncomingLyricsBaseline(cloudTrackId)
 

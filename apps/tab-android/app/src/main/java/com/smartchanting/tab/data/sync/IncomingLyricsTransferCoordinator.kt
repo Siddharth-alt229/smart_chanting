@@ -556,6 +556,7 @@ class IncomingLyricsTransferCoordinator(
         return updated
     }
 
+
     private suspend fun hasUnpushedLocalLyricsChanges(
         trackId: String
     ): Boolean {
@@ -571,26 +572,16 @@ class IncomingLyricsTransferCoordinator(
                 )
             }
 
-        val latestIncomingBaseline =
-            dao.getLatestIncomingLyricsBaseline(track.cloudTrackId ?: return false)
-
-        val baselineJson =
-            if (
-                latestIncomingBaseline != null &&
-                latestIncomingBaseline.revision >= track.cloudLyricsRevision
-            ) {
-                latestIncomingBaseline.lyricsJson
-            } else {
-                track.cloudLyricsJson
-            }
-
-        val cloudBaseline =
+        // Compare against the last lyrics state actually installed on the tablet.
+        // A pending web update must not be mistaken for a local user edit.
+        val installedBaseline =
             json.decodeFromString<List<CloudLyricsMetadata>>(
-                baselineJson
+                track.cloudLyricsJson
             ).sortedBy { it.lang }
 
-        return localEntries != cloudBaseline
+        return localEntries != installedBaseline
     }
+
 
     private suspend fun installIfComplete(
         trackId: String,

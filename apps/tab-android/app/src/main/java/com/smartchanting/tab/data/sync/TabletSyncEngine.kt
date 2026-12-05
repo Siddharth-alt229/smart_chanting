@@ -53,7 +53,6 @@ class TabletSyncEngine(
     private fun parseRecoverableLyricsFailure(
         error: CloudApiException
     ): RecoverableLyricsFailure? {
-        if (error.statusCode != 400) return null
 
         return try {
             val root = json.parseToJsonElement(error.responseBody).jsonObject
@@ -68,10 +67,13 @@ class TabletSyncEngine(
                 ?.contentOrNull
                 ?: return null
 
-            if (
-                reason != "LYRICS_BASE_STALE" &&
-                reason != "LYRICS_TRANSFER_UNAVAILABLE"
-            ) {
+            val eligibleFailure =
+                (error.statusCode == 400 &&
+                        reason == "LYRICS_BASE_STALE") ||
+                        (error.statusCode == 409 &&
+                                reason == "LYRICS_TRANSFER_UNAVAILABLE")
+
+            if (!eligibleFailure) {
                 return null
             }
 
