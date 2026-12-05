@@ -453,7 +453,16 @@ export function createTabSyncRouter(
                 : null;
 
               if (transferId && !transfer) {
-                throw new AppError(409, "VALIDATION_FAILED", "Lyrics transfer is unavailable or already consumed");
+                throw new AppError(
+                  409,
+                  "VALIDATION_FAILED",
+                  "Lyrics transfer is unavailable or already consumed",
+                  {
+                    reason: "LYRICS_TRANSFER_UNAVAILABLE",
+                    op_id: operation.op_id,
+                    track_id: trackId,
+                  },
+                );
               }
 
               const uploadedFiles = new Map(
@@ -497,7 +506,12 @@ export function createTabSyncRouter(
                     400,
                     "VALIDATION_FAILED",
                     "A new or changed lyrics file must be uploaded",
-                    { filename },
+                      {
+                        reason: "LYRICS_BASE_STALE",
+                        op_id: operation.op_id,
+                        track_id: trackId,
+                        filename,
+                      },
                   );
                 }
 
@@ -516,6 +530,11 @@ export function createTabSyncRouter(
                   400,
                   "VALIDATION_FAILED",
                   "Lyrics transfer contains files not used by the update",
+                  {
+                    reason: "LYRICS_BASE_STALE",
+                    op_id: operation.op_id,
+                    track_id: trackId,
+                  },
                 );
               }
 

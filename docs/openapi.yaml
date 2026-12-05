@@ -66,6 +66,25 @@ components:
             message: { type: string }
             details:
               type: object
+              description: |
+                Additional error context. For track.lyrics.update errors from POST /tab/sync,
+                the following fields identify the failed operation and its recovery reason.
+              properties:
+                reason:
+                  type: string
+                  enum:
+                    - LYRICS_BASE_STALE
+                    - LYRICS_TRANSFER_UNAVAILABLE
+                op_id:
+                  type: string
+                  format: uuid
+                  description: Client-generated ID of the failed sync operation.
+                track_id:
+                  type: string
+                  description: Cloud MongoDB ObjectId of the affected track.
+                filename:
+                  type: string
+                  description: Lyrics filename that requires an upload, when applicable.
               additionalProperties: true
 
     PlaybackStatus:
@@ -839,8 +858,11 @@ paths:
     post:
       summary: Push tablet-originated metadata operations
       description: |
-        Operations are processed in the submitted order. Keep op_id stable across retries.
-        Supported types are track.register, track.rename, and track.delete.
+        Supported types are track.register, track.rename, track.delete, and
+        track.lyrics.update.
+        track.lyrics.update payload contains track_id, lyrics, and an optional
+        transfer_id. A new or changed lyrics file requires a matching uploaded
+        lyrics transfer.
         track.rename payload accepts track_id or tab_local_id plus title.
         track.delete payload accepts track_id or tab_local_id.
         track.register payload contains tab_local_id, media_type, title, voice_aliases,
@@ -858,9 +880,17 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TabSyncPushResponse" }
-        "400": { description: Invalid operation or unsupported operation }
+        "400":
+          description: Invalid operation, unsupported operation, or stale lyrics base
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
         "403": { description: Tablet session required }
-        "409": { description: op_id reused for a different operation }
+        "409":
+          description: op_id conflict or unavailable/consumed lyrics transfer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 
   /tab/manifest:
     post:
