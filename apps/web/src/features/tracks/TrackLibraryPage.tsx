@@ -770,7 +770,7 @@ export const TrackLibraryPage: React.FC = () => {
                         className="sc-btn sc-btn-danger sc-btn-sm"
                         onClick={() => setDeletingTrack(track)}
                       >
-                        Remove from library
+                        Remove
                       </button>
                     </>
                   )}
@@ -1000,7 +1000,7 @@ export const TrackLibraryPage: React.FC = () => {
 
       <ConfirmDialog
         open={Boolean(deletingTrack)}
-        title="Remove from library"
+        title="Remove"
         description={
           deletingTrack ? (
             <p>
@@ -1009,7 +1009,7 @@ export const TrackLibraryPage: React.FC = () => {
             </p>
           ) : null
         }
-        confirmLabel="Remove from library"
+        confirmLabel="Remove"
         destructive
         busy={deleting}
         onCancel={() => setDeletingTrack(null)}
