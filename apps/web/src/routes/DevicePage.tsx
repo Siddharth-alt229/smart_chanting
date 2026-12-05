@@ -651,7 +651,15 @@ export const DevicePage: React.FC = () => {
           </Link>
           <h1>{device.device_name}</h1>
         </div>
-        <span className="sc-badge">Your role: {device.role}</span>
+        <div className="sc-actions-row">
+          <Link
+            to={`/devices/${encodeURIComponent(device.id)}/tracks`}
+            className="sc-btn sc-btn-secondary"
+          >
+            Track Library
+          </Link>
+          <span className="sc-badge">Your role: {device.role}</span>
+        </div>
       </div>
 
       <ErrorMessage error={mutationError} />

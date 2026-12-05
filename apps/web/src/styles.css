@@ -484,3 +484,181 @@ code {
   cursor: not-allowed;
   opacity: 0.5;
 }
+
+/* Track library */
+.sc-track-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.sc-track-search {
+  flex: 1 1 260px;
+}
+
+.sc-track-filter {
+  flex: 0 1 180px;
+}
+
+.sc-track-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.sc-track-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.sc-track-item:last-child {
+  border-bottom: 0;
+}
+
+.sc-track-main {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.sc-track-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sc-track-title-row h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+
+.sc-track-detail {
+  margin: 6px 0 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.sc-track-actions {
+  flex: 0 1 auto;
+}
+
+.sc-track-lyrics-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  flex-basis: 100%;
+}
+
+.sc-link-button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.sc-modal-wide {
+  max-width: 680px;
+  max-height: min(90vh, 900px);
+  overflow-y: auto;
+}
+
+.sc-modal-scroll {
+  align-items: flex-start;
+  overflow-y: auto;
+}
+
+.sc-modal-wide textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.sc-lyrics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sc-lyrics-entry {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.sc-lyrics-hash {
+  overflow-wrap: anywhere;
+  font-size: 0.8rem;
+}
+
+.sc-lyrics-add {
+  margin-top: 18px;
+  padding: 14px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+.sc-lyrics-add h4 {
+  margin: 0 0 12px;
+}
+
+.sc-file-label {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.sc-file-label input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+@media (max-width: 600px) {
+  .sc-track-item {
+    flex-direction: column;
+  }
+
+  .sc-track-actions {
+    width: 100%;
+  }
+
+  .sc-track-actions .sc-btn {
+    flex: 1 1 auto;
+  }
+
+  .sc-track-filter {
+    flex: 1 1 140px;
+  }
+
+  .sc-modal-wide {
+    padding: 16px;
+  }
+
+  .sc-modal-actions {
+    flex-wrap: wrap;
+  }
+
+  .sc-modal-actions .sc-btn {
+    flex: 1 1 120px;
+  }
+}

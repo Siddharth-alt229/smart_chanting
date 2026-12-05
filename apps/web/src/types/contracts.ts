@@ -218,3 +218,73 @@ export interface VolumeCommandResponse {
   ok: boolean;
   volume: number | null;
 }
+
+export interface TrackLyricsItem {
+  lang: string;
+  filename: string;
+  sha256: string;
+}
+
+export interface DeviceTrack {
+  id: string;
+  tab_local_id: string;
+  media_type: "audio" | "video";
+  title: string;
+  voice_aliases: string[];
+  format: string;
+  size_bytes: number;
+  duration_ms: number | null;
+  sha256: string;
+  lyrics: TrackLyricsItem[];
+  state: string;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DeviceTracksResponse {
+  tracks: DeviceTrack[];
+}
+
+export interface TrackLyricsDownloadResponse {
+  filename: string;
+  url: string;
+  expires_in: number;
+}
+
+export interface LyricsTransferCreatedResponse {
+  track_id: string;
+  transfer_id: string;
+  expires_at: string;
+}
+
+export interface LyricsUploadSignature {
+  file_name: string;
+  n: number;
+  cloud_name: string;
+  api_key: string;
+  timestamp: number;
+  signature: string;
+  public_id: string;
+  resource_type: "raw";
+  type: "private";
+}
+
+export interface LyricsUploadSignaturesResponse {
+  uploads: LyricsUploadSignature[];
+}
+
+export interface LyricsTransferCompletedResponse {
+  transfer_id: string;
+  status: "ready";
+  part_count: number;
+}
+
+export interface TrackUpdateResponse {
+  id: string;
+  title: string;
+  voice_aliases: string[];
+  lyrics: TrackLyricsItem[];
+  revision: number;
+  updated_at: string;
+}

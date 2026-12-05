@@ -10,6 +10,7 @@ import { SessionsPage } from "./routes/SessionsPage";
 import { DevicesPage } from "./routes/DevicesPage";
 import { DevicePage } from "./routes/DevicePage";
 import { InvitesPage } from "./routes/InvitesPage";
+import { TrackLibraryPage } from "./features/tracks/TrackLibraryPage";
 
 export const App: React.FC = () => {
   return (
@@ -30,6 +31,7 @@ export const App: React.FC = () => {
             <Route index element={<Navigate to="/devices" replace />} />
             <Route path="devices" element={<DevicesPage />} />
             <Route path="devices/:id" element={<DevicePage />} />
+            <Route path="devices/:id/tracks" element={<TrackLibraryPage />} />
             <Route path="invites" element={<InvitesPage />} />
             <Route path="profile" element={<ProfilePage />} />
             <Route path="sessions" element={<SessionsPage />} />
