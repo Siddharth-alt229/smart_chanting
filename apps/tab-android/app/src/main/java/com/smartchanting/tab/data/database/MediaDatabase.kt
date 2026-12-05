@@ -30,8 +30,9 @@ import kotlinx.coroutines.flow.Flow
 )
 data class TrackEntity(
     @PrimaryKey
-    @ColumnInfo(name = "cloud_lyrics_revision") val cloudLyricsRevision: Long = 0L,
     @ColumnInfo(name = "_id") val id: String,
+    @ColumnInfo(name = "cloud_lyrics_revision")
+    val cloudLyricsRevision: Long = 0L,
     @ColumnInfo(name = "device_id") val deviceId: String,
     @ColumnInfo(name = "media_type") val mediaType: String, // "audio" | "video"
     @ColumnInfo(name = "title") val title: String,
@@ -757,9 +758,9 @@ interface MediaDao {
         cloudLyricsRevision: Long?
     ) {
         updateTrackCloudLyricsSnapshot(trackId, snapshotJson)
-        updateCloudLyricsRevision(trackId, cloudLyricsRevision)
 
         clearLyricsCloudMetadata(trackId)
+
         updateCloudLyricsRevision(
             trackId = trackId,
             revision = cloudLyricsRevision

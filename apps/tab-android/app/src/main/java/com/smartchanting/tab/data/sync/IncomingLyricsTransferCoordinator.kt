@@ -393,6 +393,7 @@ class IncomingLyricsTransferCoordinator(
             trackId = track.id,
             transfer = transfer,
             metadataJson = metadata.lyricsJson,
+            metadataRevision = metadata.revision,
             libraryRoot = storage.libraryRootDir,
             stagingRoot = storage.stagingRootDir
         )
@@ -563,6 +564,7 @@ class IncomingLyricsTransferCoordinator(
         trackId: String,
         transfer: IncomingLyricsTransferEntity,
         metadataJson: String,
+        metadataRevision: Long,
         libraryRoot: File,
         stagingRoot: File
     ): Boolean {
@@ -682,11 +684,12 @@ class IncomingLyricsTransferCoordinator(
 
 // All files have been installed and verified.
 // Commit the database changes as one Room transaction.on
-            dao.applyIncomingLyricsUpdate(
-                trackId = trackId,
-                entries = installedEntries,
-                cloudLyricsJson = json.encodeToString(desired)
-            )
+        dao.applyIncomingLyricsUpdate(
+            trackId = trackId,
+            entries = installedEntries,
+            cloudLyricsJson = json.encodeToString(desired),
+            cloudLyricsRevision = metadataRevision
+        )
         } catch (failure: Throwable) {
             try {
                 rollbackFileReplacements(fileReplacements)
@@ -728,7 +731,7 @@ class IncomingLyricsTransferCoordinator(
 // A title or voice-alias update must not invalidate pending lyrics.
         val latestLyricsRevision = maxOf(
             track.cloudLyricsRevision,
-            dao.getLatestIncomingLyricsRevision(cloudTrackId)
+            dao.getLatestIncomingLyricsRevision(cloudTrackId) ?: 0L
         )
 
         if (metadata.revision < latestLyricsRevision) return
@@ -778,8 +781,11 @@ class IncomingLyricsTransferCoordinator(
         dao.applyIncomingLyricsUpdate(
             trackId = track.id,
             entries = rows,
-            cloudLyricsJson = metadata.lyricsJson
+            cloudLyricsJson = metadata.lyricsJson,
+            cloudLyricsRevision = metadata.revision
         )
+
+        dao.deleteIncomingLyricsMetadata(cloudTrackId)
 
         for (old in existing.values) {
             if (desired.none { it.lang == old.lang }) {
