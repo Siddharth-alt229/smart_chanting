@@ -289,6 +289,132 @@ class IncomingLyricsTransferCoordinator(
         }
     }
 
+
+    /**
+     * Reconcile local lyrics against the authoritative cloud track registry.
+     *
+     * This is deliberately independent of sync-operation delivery: a missed
+     * track.update or transfer.ready event must not leave the tablet stale.
+     */
+    suspend fun reconcileCloudLyrics(): List<String> {
+        val deviceId = authRepository.currentSnapshot(false)?.deviceId
+            ?: error("Tablet session has no device ID.")
+
+        val response = api.getDeviceTracks(
+            deviceId = deviceId,
+            accessToken = obtainAccessToken()
+        )
+
+        val errors = mutableListOf<String>()
+
+        for (cloudTrack in response.tracks) {
+            try {
+                val track = dao.getTrackByCloudId(cloudTrack.id)
+                    ?: continue
+
+// Keep the displayed cloud state synchronized with the authoritative
+// status returned by the cloud track registry.
+                if (
+                    track.state != cloudTrack.state ||
+                    track.revision != cloudTrack.revision
+                ) {
+                    dao.updateTrack(
+                        track.copy(
+                            state = cloudTrack.state,
+                            revision = cloudTrack.revision
+                        )
+                    )
+                }
+
+
+                if (track.mediaType != "audio") continue
+
+                val normalized = cloudTrack.lyrics.map { item ->
+                    require(isSafeLyricsFilename(item.filename)) {
+                        "Invalid cloud lyrics filename: ${item.filename}"
+                    }
+                    require(item.sha256.matches(SHA256_REGEX)) {
+                        "Invalid cloud lyrics SHA-256: ${item.filename}"
+                    }
+
+                    val language =
+                        Bcp47LanguageValidator.validateAndNormalize(item.lang)
+
+                    require(language is LanguageValidationResult.Valid) {
+                        "Invalid cloud lyrics language: ${item.lang}"
+                    }
+
+                    item.copy(
+                        lang = language.normalizedTag,
+                        sha256 = item.sha256.lowercase()
+                    )
+                }.sortedBy { it.lang }
+
+                require(normalized.size <= 3) {
+                    "Cloud track has more than three lyrics files."
+                }
+
+                val incomingJson = json.encodeToString(normalized)
+
+                val baseline = json.decodeFromString<List<CloudLyricsMetadata>>(
+                    track.cloudLyricsJson
+                ).sortedBy { it.lang }
+
+                val cloudMatchesBaseline = normalized == baseline
+
+                // Do not mistake local edits for a cloud update. If the
+                // cloud list is unchanged, only advance the revision when
+                // the local lyrics still match the installed baseline.
+                if (cloudMatchesBaseline) {
+                    if (
+                        !hasUnpushedLocalLyricsChanges(track.id) &&
+                        cloudTrack.revision > track.cloudLyricsRevision
+                    ) {
+                        dao.updateCloudLyricsRevision(
+                            trackId = track.id,
+                            revision = cloudTrack.revision
+                        )
+                    }
+                    continue
+                }
+
+                // Never roll back a newer cloud baseline.
+                if (cloudTrack.revision < track.cloudLyricsRevision) {
+                    continue
+                }
+
+                // A genuine local edit takes priority. The existing
+                // outgoing sync/conflict flow must resolve it first.
+                if (hasUnpushedLocalLyricsChanges(track.id)) {
+                    continue
+                }
+
+                val now = Instant.now().toString()
+
+                // Persist first. If download/install fails, the next sync
+                // retries this metadata through recoverPendingTransfers().
+                dao.upsertIncomingLyricsMetadata(
+                    IncomingLyricsMetadataEntity(
+                        cloudTrackId = cloudTrack.id,
+                        lyricsJson = incomingJson,
+                        revision = cloudTrack.revision,
+                        updatedAt = now
+                    )
+                )
+
+                applyMetadataWithoutTransfer(cloudTrack.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                errors +=
+                    "${cloudTrack.id}: ${error.message ?: "Lyrics reconciliation failed"}"
+            }
+        }
+
+        return errors
+    }
+
+
     suspend fun recoverPendingTransfers() {
         // Retry legacy and metadata-only updates independently.
         for (metadata in dao.getIncomingLyricsMetadataRows()) {

@@ -5,6 +5,7 @@ import { ApiError } from "../../lib/apiErrors";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { LoadingState } from "../../components/LoadingState";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { CreateTrackDialog } from "./CreateTrackDialog";
 import type {
   DeviceDetailResponse,
   DeviceTrack,
@@ -110,6 +111,7 @@ export const TrackLibraryPage: React.FC = () => {
   const [savingLyrics, setSavingLyrics] = useState(false);
   const [uploadProgress, setUploadProgress] = useState("");
   const [lyricsError, setLyricsError] = useState<unknown>(null);
+  const [creatingTrack, setCreatingTrack] = useState(false);
 
   const canEdit = isAdminRole(device?.role);
 
@@ -671,14 +673,30 @@ export const TrackLibraryPage: React.FC = () => {
             {tracks.length} track{tracks.length === 1 ? "" : "s"} · Your role: {device.role}
           </p>
         </div>
-        <button
-          type="button"
-          className="sc-btn sc-btn-secondary"
-          disabled={refreshing}
-          onClick={() => void loadPage(true)}
-        >
-          {refreshing ? "Refreshing…" : "Refresh"}
-        </button>
+        <div className="sc-actions-row">
+          {canEdit && (
+            <button
+              type="button"
+              className="sc-btn sc-btn-primary"
+              onClick={() => {
+                setActionError(null);
+                setStatusMessage("");
+                setCreatingTrack(true);
+              }}
+            >
+              Create Track
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="sc-btn sc-btn-secondary"
+            disabled={refreshing}
+            onClick={() => void loadPage(true)}
+          >
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </button>
+        </div>
       </div>
 
       <ErrorMessage error={actionError} />
@@ -1007,6 +1025,23 @@ export const TrackLibraryPage: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {creatingTrack && (
+        <CreateTrackDialog
+          deviceId={device.id}
+          onClose={() => setCreatingTrack(false)}
+          onCreated={async (message) => {
+            setCreatingTrack(false);
+            setStatusMessage(message);
+
+            try {
+              await refreshTracks();
+            } catch (refreshError) {
+              setActionError(refreshError);
+            }
+          }}
+        />
       )}
 
       <ConfirmDialog

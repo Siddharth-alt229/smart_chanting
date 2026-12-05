@@ -113,7 +113,8 @@ data class DeviceTracksResponse(
 data class DeviceTrackLyricsState(
     val id: String,
     val lyrics: List<CloudLyricsMetadata> = emptyList(),
-    val revision: Long = 0L
+    val revision: Long = 0L,
+    val state: String = "pending_transfer"
 )
 
 @Serializable

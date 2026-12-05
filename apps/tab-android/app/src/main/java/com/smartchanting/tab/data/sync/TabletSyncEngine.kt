@@ -220,6 +220,17 @@ class TabletSyncEngine(
                     preparationErrors +=
                         "Cloud pull: ${e.message ?: "Incoming sync failed"}"
                 }
+
+
+                try {
+                    preparationErrors += incomingLyricsCoordinator.reconcileCloudLyrics()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    preparationErrors +=
+                        "Cloud lyrics reconciliation: ${e.message ?: "Reconciliation failed"}"
+                }
+
                 // Recover unfinished lyrics jobs and detect local lyrics
                 // changes on tracks already registered in the cloud.
 
