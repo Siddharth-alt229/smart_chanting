@@ -414,7 +414,8 @@ class LyricsTransferCoordinator(
             opId = job.opId,
             snapshotJson = job.desiredLyricsJson,
             entries = cloudRows,
-            updatedAt = now
+            updatedAt = now,
+            cloudLyricsRevision = result.revision
         )
 
         // If the user changed lyrics while this operation was queued,

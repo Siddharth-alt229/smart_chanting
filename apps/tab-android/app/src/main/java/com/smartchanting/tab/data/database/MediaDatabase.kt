@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.Flow
 )
 data class TrackEntity(
     @PrimaryKey
+    @ColumnInfo(name = "cloud_lyrics_revision") val cloudLyricsRevision: Long = 0L,
     @ColumnInfo(name = "_id") val id: String,
     @ColumnInfo(name = "device_id") val deviceId: String,
     @ColumnInfo(name = "media_type") val mediaType: String, // "audio" | "video"
@@ -331,6 +332,22 @@ interface MediaDao {
 
     @Query(
         """
+    DELETE FROM incoming_lyrics_transfer_metadata
+    WHERE cloud_track_id = :cloudTrackId
+      AND transfer_id IN (
+          SELECT transfer_id
+          FROM incoming_lyrics_transfers
+          WHERE cloud_track_id = :cloudTrackId
+            AND state = 'SUPERSEDED'
+      )
+    """
+    )
+    suspend fun deleteSupersededIncomingLyricsTransferMetadata(
+        cloudTrackId: String
+    )
+
+    @Query(
+        """
     UPDATE incoming_lyrics_transfers
     SET state = 'SUPERSEDED',
         last_error = 'Superseded by a newer lyrics update.',
@@ -338,6 +355,12 @@ interface MediaDao {
     WHERE cloud_track_id = :cloudTrackId
       AND (:exceptTransferId IS NULL OR transfer_id != :exceptTransferId)
       AND state NOT IN ('ACKNOWLEDGED', 'SUPERSEDED')
+      AND EXISTS (
+          SELECT 1
+          FROM incoming_lyrics_transfer_metadata m
+          WHERE m.transfer_id = incoming_lyrics_transfers.transfer_id
+            AND m.cloud_track_id = :cloudTrackId
+      )
     """
     )
     suspend fun supersedeIncomingLyricsTransfers(
@@ -345,7 +368,6 @@ interface MediaDao {
         exceptTransferId: String?,
         updatedAt: String
     )
-
     @Query(
         """
     SELECT * FROM incoming_lyrics_transfers
@@ -575,7 +597,8 @@ interface MediaDao {
     suspend fun applyIncomingLyricsUpdate(
         trackId: String,
         entries: List<LyricsEntity>,
-        cloudLyricsJson: String
+        cloudLyricsJson: String,
+        cloudLyricsRevision: Long
     ) {
         replaceLyricsForTrack(trackId, entries)
 
@@ -584,10 +607,27 @@ interface MediaDao {
 
         updateTrack(
             track.copy(
-                cloudLyricsJson = cloudLyricsJson
+                cloudLyricsJson = cloudLyricsJson,
+                cloudLyricsRevision = cloudLyricsRevision
             )
         )
     }
+
+    @Query(
+        """
+    UPDATE tracks
+    SET cloud_lyrics_revision =
+        CASE
+            WHEN :revision IS NULL THEN cloud_lyrics_revision
+            ELSE :revision
+        END
+    WHERE _id = :trackId
+    """
+    )
+    suspend fun updateCloudLyricsRevision(
+        trackId: String,
+        revision: Long?
+    )
     @Query(
         """
     UPDATE tracks
@@ -713,12 +753,17 @@ interface MediaDao {
         opId: String,
         snapshotJson: String,
         entries: List<CloudLyricsStateRow>,
-        updatedAt: String
+        updatedAt: String,
+        cloudLyricsRevision: Long?
     ) {
         updateTrackCloudLyricsSnapshot(trackId, snapshotJson)
+        updateCloudLyricsRevision(trackId, cloudLyricsRevision)
 
         clearLyricsCloudMetadata(trackId)
-
+        updateCloudLyricsRevision(
+            trackId = trackId,
+            revision = cloudLyricsRevision
+        )
         for (entry in entries) {
             markLyricsCloudBacked(
                 trackId = trackId,
@@ -738,6 +783,25 @@ interface MediaDao {
 
         markSyncOperationConfirmed(opId)
     }
+
+    @Query(
+        """
+    SELECT MAX(revision) FROM (
+        SELECT revision
+        FROM incoming_lyrics_metadata
+        WHERE cloud_track_id = :cloudTrackId
+
+        UNION ALL
+
+        SELECT revision
+        FROM incoming_lyrics_transfer_metadata
+        WHERE cloud_track_id = :cloudTrackId
+    )
+    """
+    )
+    suspend fun getLatestIncomingLyricsRevision(
+        cloudTrackId: String
+    ): Long?
 
     @Transaction
     suspend fun ignoreLyricsTransferJob(
@@ -770,7 +834,7 @@ interface MediaDao {
         IncomingLyricsTransferEntity::class,
         IncomingLyricsTransferMetadataEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class MediaDatabase : RoomDatabase() {
@@ -945,6 +1009,16 @@ abstract class MediaDatabase : RoomDatabase() {
             CREATE INDEX IF NOT EXISTS
             index_incoming_lyrics_transfer_metadata_updated_at
             ON incoming_lyrics_transfer_metadata(updated_at)
+            """.trimIndent()
+                    )
+                }
+            },
+            object : Migration(5, 6) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+            ALTER TABLE tracks
+            ADD COLUMN cloud_lyrics_revision INTEGER NOT NULL DEFAULT 0
             """.trimIndent()
                     )
                 }

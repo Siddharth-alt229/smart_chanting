@@ -13,6 +13,7 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.util.concurrent.TimeUnit
+import android.net.Uri
 
 class CloudApiException(
     val statusCode: Int,
@@ -39,6 +40,28 @@ class CloudMediaApiClient(
 
         val request = Request.Builder()
             .url("$baseUrl/tab/transfers/$transferId/urls$cursorQuery")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+
+        return executeJson(request)
+    }
+
+    suspend fun getLyricsDownloadUrl(
+        deviceId: String,
+        trackId: String,
+        filename: String,
+        accessToken: String
+    ): LyricsFileDownloadUrlResponse {
+        val encodedDeviceId = Uri.encode(deviceId)
+        val encodedTrackId = Uri.encode(trackId)
+        val encodedFilename = Uri.encode(filename)
+
+        val request = Request.Builder()
+            .url(
+                "$baseUrl/devices/$encodedDeviceId/tracks/" +
+                        "$encodedTrackId/lyrics/$encodedFilename/url"
+            )
             .header("Authorization", "Bearer $accessToken")
             .get()
             .build()

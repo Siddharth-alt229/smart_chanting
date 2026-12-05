@@ -192,7 +192,7 @@ class IncomingLyricsTransferCoordinator(
             ?.contentOrNull
             ?.toLongOrNull()
 
-        val revision = payloadRevision ?: track.revision
+        val revision = payloadRevision ?: track.cloudLyricsRevision
 
         if (title != null || aliasesJson != null || payloadRevision != null) {
             dao.updateTrack(
@@ -230,6 +230,15 @@ class IncomingLyricsTransferCoordinator(
             item.copy(lang = language.normalizedTag)
         }
 
+        val latestKnownLyricsRevision = maxOf(
+            track.cloudLyricsRevision,
+            dao.getLatestIncomingLyricsRevision(cloudTrackId) ?: 0L
+        )
+
+        if (revision < latestKnownLyricsRevision) {
+            return
+        }
+
         val now = Instant.now().toString()
         val lyricsJson = json.encodeToString(normalized)
 
@@ -263,11 +272,7 @@ class IncomingLyricsTransferCoordinator(
             updatedAt = now
         )
 
-        // Metadata for retired transfers must never be used again.
-        dao.deleteOtherIncomingLyricsTransferMetadata(
-            cloudTrackId = cloudTrackId,
-            exceptTransferId = transferId
-        )
+        dao.deleteSupersededIncomingLyricsTransferMetadata(cloudTrackId)
 
         try {
             if (transferId == null) {
@@ -370,6 +375,16 @@ class IncomingLyricsTransferCoordinator(
                 STATE_WAITING_FOR_METADATA,
                 transfer.stagedFilesJson,
                 null
+            )
+            return
+        }
+
+        if (hasUnpushedLocalLyricsChanges(track.id)) {
+            saveState(
+                transfer,
+                STATE_WAITING_FOR_METADATA,
+                transfer.stagedFilesJson,
+                "Waiting for local lyrics changes to sync."
             )
             return
         }
@@ -519,6 +534,29 @@ class IncomingLyricsTransferCoordinator(
 
         dao.upsertIncomingLyricsTransfer(updated)
         return updated
+    }
+
+    private suspend fun hasUnpushedLocalLyricsChanges(
+        trackId: String
+    ): Boolean {
+        val track = dao.getTrackById(trackId) ?: return false
+
+        val localEntries = dao.getLyricsForTrack(trackId)
+            .sortedBy { it.lang }
+            .map {
+                CloudLyricsMetadata(
+                    lang = it.lang,
+                    filename = it.filename,
+                    sha256 = it.sha256
+                )
+            }
+
+        val cloudBaseline =
+            json.decodeFromString<List<CloudLyricsMetadata>>(
+                track.cloudLyricsJson
+            )
+
+        return localEntries != cloudBaseline
     }
 
     private suspend fun installIfComplete(
@@ -682,8 +720,18 @@ class IncomingLyricsTransferCoordinator(
 
         val metadata = dao.getIncomingLyricsMetadata(cloudTrackId) ?: return
 
-        // Do not apply an older metadata-only update over a newer track update.
-        if (metadata.revision < track.revision) return
+        if (hasUnpushedLocalLyricsChanges(track.id)) {
+            return
+        }
+
+// Compare against lyrics revisions, not the general track revision.
+// A title or voice-alias update must not invalidate pending lyrics.
+        val latestLyricsRevision = maxOf(
+            track.cloudLyricsRevision,
+            dao.getLatestIncomingLyricsRevision(cloudTrackId)
+        )
+
+        if (metadata.revision < latestLyricsRevision) return
 
         val desired = json.decodeFromString<List<CloudLyricsMetadata>>(
             metadata.lyricsJson

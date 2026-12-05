@@ -104,6 +104,14 @@ data class SyncPullOperation(
     val appliedAt: String? = null
 )
 @Serializable
+data class LyricsFileDownloadUrlResponse(
+    val filename: String,
+    val url: String,
+
+    @SerialName("expires_in")
+    val expiresIn: Int
+)
+@Serializable
 data class SyncPullResponse(
     val operations: List<SyncPullOperation>,
     @SerialName("current_revision")
