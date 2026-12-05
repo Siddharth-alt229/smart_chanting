@@ -561,10 +561,35 @@ interface MediaDao {
     """
     )
     suspend fun deleteIncomingLyricsTransfer(transferId: String)
-    @Query("SELECT * FROM tracks WHERE deleted_at IS NULL ORDER BY created_at DESC")
+    @Query(
+        """
+    SELECT tracks.*
+    FROM tracks
+    WHERE tracks.deleted_at IS NULL
+      AND (
+          SELECT COUNT(*)
+          FROM lyrics
+          WHERE lyrics.track_id = tracks._id
+      ) >= 0
+    ORDER BY tracks.created_at DESC
+    """
+    )
     fun observeActiveTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE deleted_at IS NULL AND media_type = :mediaType ORDER BY created_at DESC")
+    @Query(
+        """
+    SELECT tracks.*
+    FROM tracks
+    WHERE tracks.deleted_at IS NULL
+      AND tracks.media_type = :mediaType
+      AND (
+          SELECT COUNT(*)
+          FROM lyrics
+          WHERE lyrics.track_id = tracks._id
+      ) >= 0
+    ORDER BY tracks.created_at DESC
+    """
+    )
     fun observeActiveTracksByType(mediaType: String): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM tracks WHERE _id = :trackId LIMIT 1")

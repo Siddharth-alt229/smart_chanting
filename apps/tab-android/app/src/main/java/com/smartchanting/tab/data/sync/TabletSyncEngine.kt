@@ -35,7 +35,8 @@ class TabletSyncEngine(
     private val api: CloudMediaApiClient,
     private val authRepository: AuthRepository,
     private val lyricsCoordinator: LyricsTransferCoordinator,
-    private val incomingLyricsCoordinator: IncomingLyricsTransferCoordinator
+    private val incomingLyricsCoordinator: IncomingLyricsTransferCoordinator,
+    private val incomingMediaCoordinator: IncomingMediaTransferCoordinator
 ) {
     private val mutex = Mutex()
 
@@ -117,6 +118,16 @@ class TabletSyncEngine(
                         // Intentionally no local action.
                     }
 
+                    operation.type == "track.create" -> {
+                        val cloudTrackId = operation.targetId
+                            ?: error("track.create has no target_id.")
+
+                        incomingMediaCoordinator.onTrackCreated(
+                            cloudTrackId = cloudTrackId,
+                            payload = operation.payload
+                        )
+                    }
+
                     operation.type == "track.update" -> {
                         val cloudTrackId = operation.targetId
                             ?: error("track.update has no target_id.")
@@ -135,9 +146,28 @@ class TabletSyncEngine(
                     }
 
                     operation.type == "transfer.ready" -> {
-                        incomingLyricsCoordinator.onTransferReady(
-                            operation.payload
-                        )
+                        val purpose = operation.payload["purpose"]
+                            ?.jsonPrimitive
+                            ?.contentOrNull
+                            ?: error("transfer.ready has no purpose.")
+
+                        when (purpose) {
+                            "media" -> {
+                                incomingMediaCoordinator.onMediaTransferReady(
+                                    operation.payload
+                                )
+                            }
+
+                            "lyrics_update" -> {
+                                incomingLyricsCoordinator.onTransferReady(
+                                    operation.payload
+                                )
+                            }
+
+                            else -> error(
+                                "Unsupported incoming transfer purpose: $purpose"
+                            )
+                        }
                     }
 
                     else -> {
