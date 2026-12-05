@@ -363,14 +363,25 @@ export const TrackLibraryPage: React.FC = () => {
 
     setActionError(null);
 
+    // Open synchronously during the click, before awaiting the API.
+    const downloadWindow = window.open("about:blank", "_blank");
+
+    if (!downloadWindow) {
+      setActionError("Your browser blocked the download tab. Allow popups and try again.");
+      return;
+    }
+
+    downloadWindow.opener = null;
+
     try {
       const result = await api<TrackLyricsDownloadResponse>(
         `/devices/${encodeURIComponent(deviceId)}/tracks/${encodeURIComponent(track.id)}/lyrics/${encodeURIComponent(filename)}/url`,
       );
 
-      // The signed URL is intentionally fetched on demand and never stored.
-      window.open(result.url, "_blank", "noopener,noreferrer");
+      downloadWindow.location.href = result.url;
     } catch (error) {
+      downloadWindow.close();
+
       if (error instanceof ApiError && error.status === 404) {
         setActionError("This lyrics file has no stored cloud asset. Refresh the track list and try again.");
       } else {
