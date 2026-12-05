@@ -82,7 +82,6 @@ function languageLabel(lang: string): string {
 
 export const TrackLibraryPage: React.FC = () => {
   const { id: deviceId } = useParams<{ id: string }>();
-  const { user } = useAuth();
 
   const [device, setDevice] = useState<DeviceDetailResponse | null>(null);
   const [tracks, setTracks] = useState<DeviceTrack[]>([]);
@@ -276,6 +275,7 @@ export const TrackLibraryPage: React.FC = () => {
           lang: item.lang,
           filename: item.filename,
           sha256: item.sha256,
+          originalSha256: item.sha256,
           file: null,
         })),
       );
@@ -345,6 +345,7 @@ export const TrackLibraryPage: React.FC = () => {
         lang,
         filename: normalizeLyricsFilename(newFile.name),
         sha256: "",
+        originalSha256: "",
         file: newFile,
       },
     ]);
@@ -373,10 +374,11 @@ export const TrackLibraryPage: React.FC = () => {
       if (error instanceof ApiError && error.status === 404) {
         setActionError("This lyrics file has no stored cloud asset. Refresh the track list and try again.");
       } else {
-        setLyricsError(error);
+        setActionError(error);
       }
     }
   };
+
 
   const saveLyrics = async () => {
     if (!deviceId || !lyricsTrack) return;
@@ -389,25 +391,33 @@ export const TrackLibraryPage: React.FC = () => {
       return;
     }
 
-    const prepared: LyricsDraft[] = [];
+    // Build and validate the complete desired lyrics list first.
+    const prepared: LyricsDraft[] = lyricsDraft.map((item) => ({
+      ...item,
+      lang: item.lang.trim(),
+      filename: item.file
+        ? normalizeLyricsFilename(item.filename)
+        : item.filename,
+    }));
+
     for (const item of prepared) {
-      if (!item.file) continue;
-
-      const hash = await sha256File(item.file);
-      item.sha256 = hash;
-
-      if (hash === item.originalSha256.toLowerCase()) {
-        // The bytes are unchanged; retain the already-stored cloud asset.
-        item.file = null;
-        continue;
+      if (!validLanguage(item.lang)) {
+        setLyricsError(`Invalid language tag: ${item.lang}`);
+        return;
       }
 
-      uploadFiles.push({
-        lang: item.lang,
-        filename: item.filename,
-        file: item.file,
-        sha256: hash,
-      });
+      if (!validFilename(item.filename)) {
+        setLyricsError(`Invalid filename: ${item.filename}`);
+        return;
+      }
+
+      if (item.file) {
+        const validation = validateLyricsFile(item.file);
+        if (validation) {
+          setLyricsError(`${item.filename}: ${validation}`);
+          return;
+        }
+      }
     }
 
     const languages = prepared.map((item) => item.lang.toLowerCase());
@@ -417,6 +427,7 @@ export const TrackLibraryPage: React.FC = () => {
       setLyricsError("Each lyrics entry must have a unique language (ignoring case).");
       return;
     }
+
     if (new Set(filenames).size !== filenames.length) {
       setLyricsError("Each lyrics entry must have a unique filename (ignoring case).");
       return;
@@ -431,24 +442,38 @@ export const TrackLibraryPage: React.FC = () => {
     try {
       const uploadFiles: LyricsFileToUpload[] = [];
 
+      // Hash selected files. If the bytes match the original asset,
+      // retain the existing asset instead of uploading it again.
       for (const item of prepared) {
         if (!item.file) continue;
+
         const hash = await sha256File(item.file);
+        item.sha256 = hash;
+
+        if (
+          item.originalSha256 &&
+          hash === item.originalSha256.toLowerCase()
+        ) {
+          item.file = null;
+          continue;
+        }
+
         uploadFiles.push({
           lang: item.lang,
           filename: item.filename,
           file: item.file,
           sha256: hash,
         });
-        item.sha256 = hash;
       }
 
+      // This is the complete desired list, not merely the changed entries.
       const desiredLyrics: TrackLyricsItem[] = prepared.map((item) => ({
         lang: item.lang,
         filename: item.filename,
         sha256: item.sha256,
       }));
 
+      // Upload only genuinely new or changed files.
       if (uploadFiles.length > 0) {
         transferId = await uploadLyricsFiles(
           deviceId,
@@ -458,15 +483,20 @@ export const TrackLibraryPage: React.FC = () => {
             setUploadProgress(`Uploaded ${completed}/${total}: ${filename}`);
           },
         );
+
         setUploadProgress("Uploads verified. Saving lyrics metadata…");
       }
 
       const payload: {
         lyrics: TrackLyricsItem[];
         transfer_id?: string;
-      } = { lyrics: desiredLyrics };
+      } = {
+        lyrics: desiredLyrics,
+      };
 
-      if (transferId) payload.transfer_id = transferId;
+      if (transferId) {
+        payload.transfer_id = transferId;
+      }
 
       patchStarted = true;
 
@@ -478,27 +508,34 @@ export const TrackLibraryPage: React.FC = () => {
             body: JSON.stringify(payload),
           },
         );
+
+        metadataCommitted = true;
       } catch (patchError) {
-        // A network failure may mean the server committed the PATCH but the response was lost.
+        // A network failure or server error may mean the PATCH committed
+        // but its response never reached the browser.
         const ambiguous =
           !(patchError instanceof ApiError) ||
           patchError.status === 0 ||
           patchError.status >= 500;
 
-        if (!ambiguous) throw patchError;
+        if (!ambiguous) {
+          throw patchError;
+        }
 
+        // Refetch before deciding whether the transfer can be cancelled.
         const latestTracks = await refreshTracks();
-        const latestTrack = latestTracks.find((item) => item.id === lyricsTrack.id);
+        const latestTrack = latestTracks.find(
+          (item) => item.id === lyricsTrack.id,
+        );
 
-        if (latestTrack && sameLyricsSet(latestTrack.lyrics, desiredLyrics)) {
-          setLyricsTrack(latestTrack);
-          setLyricsDraft(
-            latestTrack.lyrics.map((item) => ({
-              ...item,
-              file: null,
-            })),
+        if (
+          latestTrack &&
+          sameLyricsSet(latestTrack.lyrics, desiredLyrics)
+        ) {
+          metadataCommitted = true;
+          setStatusMessage(
+            "Saved. The tablet applies this when it next syncs.",
           );
-          setStatusMessage("Saved. The tablet applies this when it next syncs.");
           closeLyricsManager();
           return;
         }
@@ -506,35 +543,63 @@ export const TrackLibraryPage: React.FC = () => {
         throw patchError;
       }
 
-      setStatusMessage("Saved. The tablet applies this when it next syncs.");
+      setStatusMessage(
+        "Saved. The tablet applies this when it next syncs.",
+      );
       closeLyricsManager();
-      await refreshTracks();
+
+      // A refresh failure must not turn a successful save into a failed save.
+      try {
+        await refreshTracks();
+      } catch (refreshError) {
+        setActionError(refreshError);
+      }
     } catch (error) {
-      // If PATCH was attempted and its outcome was not confirmed, refetch before cancellation.
+      if (metadataCommitted) {
+        setStatusMessage(
+          "Saved. The tablet applies this when it next syncs.",
+        );
+        closeLyricsManager();
+        return;
+      }
+
+      // If PATCH was attempted, its outcome may be uncertain.
+      // Refetch before cancelling the transfer.
       if (transferId && patchStarted) {
         try {
           const latestTracks = await refreshTracks();
-          const latestTrack = latestTracks.find((item) => item.id === lyricsTrack.id);
+          const latestTrack = latestTracks.find(
+            (item) => item.id === lyricsTrack.id,
+          );
+
           const desired = prepared.map((item) => ({
             lang: item.lang,
             filename: item.filename,
             sha256: item.sha256,
           }));
 
-          if (latestTrack && sameLyricsSet(latestTrack.lyrics, desired)) {
-            setStatusMessage("Saved. The tablet applies this when it next syncs.");
+          if (
+            latestTrack &&
+            sameLyricsSet(latestTrack.lyrics, desired)
+          ) {
+            setStatusMessage(
+              "Saved. The tablet applies this when it next syncs.",
+            );
             closeLyricsManager();
             return;
           }
 
           await cancelLyricsTransfer(deviceId, transferId);
         } catch {
-          // Preserve the original failure. The transfer will expire if cancellation cannot complete.
+          // Do not cancel if the refetch itself failed.
+          // The transfer will expire server-side if it remains unused.
         }
       }
 
       if (error instanceof ApiError && error.status === 409) {
-        setLyricsError("The lyrics transfer expired or was already used. Refresh and start a new save.");
+        setLyricsError(
+          "The lyrics transfer expired or was already used. Refresh and start a new save.",
+        );
       } else if (
         error instanceof ApiError &&
         error.status === 413 &&
@@ -546,7 +611,9 @@ export const TrackLibraryPage: React.FC = () => {
         error.status === 503 &&
         error.code === "RELAY_UNAVAILABLE"
       ) {
-        setLyricsError("The upload service is temporarily unavailable. You can retry.");
+        setLyricsError(
+          "The upload service is temporarily unavailable. You can retry.",
+        );
       } else {
         setLyricsError(error);
       }
@@ -555,6 +622,7 @@ export const TrackLibraryPage: React.FC = () => {
       setUploadProgress("");
     }
   };
+
 
   if (loading) return <LoadingState label="Loading track library…" />;
 
