@@ -674,10 +674,14 @@ class IncomingLyricsTransferCoordinator(
             val relativePath: String
 
             if (stagedFile != null || fallbackFile != null) {
-                require(
-                    stagedFile?.sha256?.equals(item.sha256, ignoreCase = true) == true
-                ) {
-                    "SHA-256 mismatch for lyrics file: ${item.filename}."
+                if (stagedFile != null) {
+                    require(stagedFile.sha256.equals(item.sha256, ignoreCase = true)) {
+                        "SHA-256 mismatch for lyrics file: ${item.filename}."
+                    }
+                } else {
+                    require(fallbackFile?.isFile == true) {
+                        "Fallback lyrics file is missing: ${item.filename}."
+                    }
                 }
 
                 val extension = item.filename.substringAfterLast('.').lowercase()
