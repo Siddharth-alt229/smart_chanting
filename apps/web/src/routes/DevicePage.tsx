@@ -9,6 +9,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { sendPlaybackCommand } from "../lib/playbackCommands";
 import type {
   PlaybackCommand,
+  PlaybackSnapshot,
   PlayerSource,
 } from "../types/contracts";
 import type {
@@ -28,6 +29,29 @@ import type {
 
 const ALL_SCOPES = ["status:read", "playback:control", "library:read"] as const;
 type TokenScope = (typeof ALL_SCOPES)[number];
+
+function isPlaybackSnapshot(value: unknown): value is PlaybackSnapshot {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const p = value as Record<string, unknown>;
+
+  return (
+    (p.state === "playing" || p.state === "paused") &&
+    typeof p.trackId === "string" &&
+    typeof p.trackTitle === "string" &&
+    typeof p.isAlbum === "boolean" &&
+    (p.albumId === null || typeof p.albumId === "string") &&
+    (p.albumName === null || typeof p.albumName === "string") &&
+    typeof p.loop === "boolean" &&
+    typeof p.autoplay === "boolean" &&
+    typeof p.positionMs === "number" &&
+    Number.isFinite(p.positionMs) &&
+    typeof p.durationMs === "number" &&
+    Number.isFinite(p.durationMs)
+  );
+}
 
 function normalizeStatusPayload(raw: unknown): DeviceStatusResponse {
   const obj = raw && typeof raw === "object"
@@ -62,35 +86,21 @@ function normalizeStatusPayload(raw: unknown): DeviceStatusResponse {
 
   let playback: DeviceStatusResponse["playback"] = null;
 
-  if (player === "sanctum" && obj.playback && typeof obj.playback === "object") {
-    const p = obj.playback as Record<string, unknown>;
+  if (player === "sanctum" && isPlaybackSnapshot(obj.playback)) {
+    const p = obj.playback;
 
-    const valid =
-      (p.state === "playing" || p.state === "paused") &&
-      typeof p.trackId === "string" &&
-      typeof p.trackTitle === "string" &&
-      typeof p.isAlbum === "boolean" &&
-      typeof p.loop === "boolean" &&
-      typeof p.autoplay === "boolean" &&
-      typeof p.positionMs === "number" &&
-      Number.isFinite(p.positionMs) &&
-      typeof p.durationMs === "number" &&
-      Number.isFinite(p.durationMs);
-
-    if (valid) {
-      playback = {
-        state: p.state,
-        trackId: p.trackId,
-        trackTitle: p.trackTitle,
-        isAlbum: p.isAlbum,
-        albumId: typeof p.albumId === "string" ? p.albumId : null,
-        albumName: typeof p.albumName === "string" ? p.albumName : null,
-        loop: p.loop,
-        autoplay: p.autoplay,
-        positionMs: Math.max(0, p.positionMs),
-        durationMs: Math.max(0, p.durationMs),
-      };
-    }
+    playback = {
+      state: p.state,
+      trackId: p.trackId,
+      trackTitle: p.trackTitle,
+      isAlbum: p.isAlbum,
+      albumId: p.albumId,
+      albumName: p.albumName,
+      loop: p.loop,
+      autoplay: p.autoplay,
+      positionMs: Math.max(0, p.positionMs),
+      durationMs: Math.max(0, p.durationMs),
+    };
   }
 
   return {

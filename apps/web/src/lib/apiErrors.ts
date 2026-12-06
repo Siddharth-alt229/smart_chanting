@@ -1,6 +1,13 @@
 ﻿import type { ApiErrorPayload, ErrorCode } from "@smart-chanting/contracts/errors";
 
-export type ErrorContext = "login" | "register" | "profile" | "logout" | "tablet_volume" | "default";
+export type ErrorContext =
+  | "login"
+  | "register"
+  | "profile"
+  | "logout"
+  | "tablet_volume"
+  | "tablet_playback"
+  | "default";
 
 export class ApiError extends Error {
   public readonly status: number;
