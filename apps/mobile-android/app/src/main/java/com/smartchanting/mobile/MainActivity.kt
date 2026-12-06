@@ -21,7 +21,7 @@ import com.smartchanting.mobile.data.SessionItem
 import com.smartchanting.mobile.ui.CompanionViewModel
 
 private enum class Screen {
-    HOME, ACCOUNT, DEVICES, SESSIONS, DEVICE_DETAIL
+    HOME, ACCOUNT, DEVICES, SESSIONS, DEVICE_DETAIL, INVITATIONS
 }
 
 class MainActivity : ComponentActivity() {
@@ -82,8 +82,23 @@ class MainActivity : ComponentActivity() {
                                         controller.loadSessions()
                                         screen = Screen.SESSIONS
                                     },
+                                    onInvitations = {
+                                        controller.loadIncomingInvites()
+                                        screen = Screen.INVITATIONS
+                                    },
                                     onRefresh = controller::refreshOverview,
                                     onLogout = controller::logout
+                                )
+
+                                Screen.INVITATIONS -> IncomingInvitationsScreen(
+                                    invites = state.incomingInvites,
+                                    loading = state.loadingInvites,
+                                    busy = state.busy,
+                                    error = state.error,
+                                    message = state.message,
+                                    onBack = { screen = Screen.HOME },
+                                    onRefresh = controller::loadIncomingInvites,
+                                    onRespond = controller::respondToInvite
                                 )
 
                                 Screen.ACCOUNT -> AccountScreen(
@@ -122,6 +137,10 @@ class MainActivity : ComponentActivity() {
 
                                 Screen.DEVICE_DETAIL -> DeviceDetailScreen(
                                     device = state.selectedDevice,
+                                    currentUserId = state.user!!.id,
+                                    members = state.deviceMembers,
+                                    invites = state.deviceInvites,
+                                    loadingAccess = state.loadingMembers,
                                     busy = state.busy,
                                     error = state.error,
                                     message = state.message,
@@ -137,6 +156,29 @@ class MainActivity : ComponentActivity() {
                                     onDelete = { password ->
                                         selectedDeviceId?.let {
                                             controller.deleteDevice(it, password)
+                                        }
+                                    },
+                                    onRefreshAccess = {
+                                        selectedDeviceId?.let(controller::loadDeviceAccess)
+                                    },
+                                    onInvite = { username, role ->
+                                        selectedDeviceId?.let {
+                                            controller.createInvite(it, username, role)
+                                        }
+                                    },
+                                    onCancelInvite = { inviteId ->
+                                        selectedDeviceId?.let {
+                                            controller.cancelInvite(it, inviteId)
+                                        }
+                                    },
+                                    onChangeRole = { userId, role ->
+                                        selectedDeviceId?.let {
+                                            controller.changeMemberRole(it, userId, role)
+                                        }
+                                    },
+                                    onRemoveMember = { userId ->
+                                        selectedDeviceId?.let {
+                                            controller.removeMember(it, userId)
                                         }
                                     }
                                 )
@@ -156,6 +198,73 @@ private fun CenterLoading() {
         contentAlignment = Alignment.Center
     ) {
         CircularProgressIndicator()
+    }
+}
+
+@Composable
+private fun IncomingInvitationsScreen(
+    invites: List<com.smartchanting.mobile.data.IncomingInvite>,
+    loading: Boolean,
+    busy: Boolean,
+    error: String?,
+    message: String?,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onRespond: (String, Boolean) -> Unit
+) {
+    Page("Invitations", onBack) {
+        if (error != null) ErrorText(error)
+        if (message != null) SuccessText(message)
+
+        OutlinedButton(
+            onClick = onRefresh,
+            enabled = !loading,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (loading) "Loading…" else "Refresh invitations")
+        }
+
+        val pending = invites.filter { it.status == "pending" }
+
+        if (loading && invites.isEmpty()) {
+            CircularProgressIndicator()
+        } else if (pending.isEmpty()) {
+            Text("You have no pending invitations.")
+        } else {
+            pending.forEach { invite ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Device invitation",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text("Device ID: ${invite.deviceId}")
+                        Text("Invited by: ${invite.invitedBy}")
+                        Text("Proposed role: ${invite.role}")
+                        Text("Expires: ${invite.expiresAt}")
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onRespond(invite.id, true) },
+                                enabled = !busy
+                            ) {
+                                Text("Accept")
+                            }
+
+                            OutlinedButton(
+                                onClick = { onRespond(invite.id, false) },
+                                enabled = !busy
+                            ) {
+                                Text("Decline")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -203,7 +312,8 @@ private fun HomeScreen(
     onDevices: () -> Unit,
     onSessions: () -> Unit,
     onRefresh: () -> Unit,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    onInvitations: () -> Unit
 ) {
     Page("SmartChant") {
         Text(
@@ -228,6 +338,11 @@ private fun HomeScreen(
             title = "Devices",
             description = "View and manage your linked chanting devices.",
             onClick = onDevices
+        )
+        DashboardCard(
+            title = "Invitations",
+            description = "View and respond to invitations to join devices.",
+            onClick = onInvitations
         )
         DashboardCard(
             title = "Security",
@@ -509,21 +624,40 @@ private fun DevicesScreen(
     }
 }
 
+
 @Composable
 private fun DeviceDetailScreen(
     device: DeviceDetail?,
+    currentUserId: String,
+    members: List<com.smartchanting.mobile.data.DeviceMember>,
+    invites: List<com.smartchanting.mobile.data.DeviceInvite>,
+    loadingAccess: Boolean,
     busy: Boolean,
     error: String?,
     message: String?,
     onBack: () -> Unit,
     onRename: (String) -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: (String) -> Unit,
+    onRefreshAccess: () -> Unit,
+    onInvite: (String, String) -> Unit,
+    onCancelInvite: (String) -> Unit,
+    onChangeRole: (String, String) -> Unit,
+    onRemoveMember: (String) -> Unit
 ) {
     var name by remember(device?.id) {
         mutableStateOf(device?.deviceName.orEmpty())
     }
     var deleteDialog by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
+
+    var inviteUsername by remember { mutableStateOf("") }
+    var inviteRole by remember { mutableStateOf("regular") }
+    var roleTarget by remember {
+        mutableStateOf<com.smartchanting.mobile.data.DeviceMember?>(null)
+    }
+    var removeTarget by remember {
+        mutableStateOf<com.smartchanting.mobile.data.DeviceMember?>(null)
+    }
 
     Page("Device details", onBack) {
         if (error != null) ErrorText(error)
@@ -532,10 +666,7 @@ private fun DeviceDetailScreen(
         if (device == null) {
             if (message == "Device deleted.") {
                 SuccessText(message)
-                Button(
-                    onClick = onBack,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                Button(onClick = onBack) {
                     Text("Back to devices")
                 }
             } else {
@@ -557,6 +688,7 @@ private fun DeviceDetailScreen(
             HorizontalDivider()
 
             Text("Rename device", style = MaterialTheme.typography.titleLarge)
+
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
@@ -564,6 +696,7 @@ private fun DeviceDetailScreen(
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
+
             Button(
                 onClick = { onRename(name.trim()) },
                 enabled = !busy &&
@@ -575,12 +708,223 @@ private fun DeviceDetailScreen(
                 Text("Save device name")
             }
 
-            if (device.role != "root_admin") {
+            HorizontalDivider()
+
+            // ---------- Members ----------
+
+            Text("Members", style = MaterialTheme.typography.titleLarge)
+
+            OutlinedButton(
+                onClick = onRefreshAccess,
+                enabled = !loadingAccess,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (loadingAccess) "Loading…" else "Refresh members")
+            }
+
+            if (loadingAccess && members.isEmpty()) {
+                CircularProgressIndicator()
+            } else if (members.isEmpty()) {
+                Text("No member information available.")
+            } else {
+                members.forEach { member ->
+                    val isSelf = member.userId == currentUserId
+                    val canChangeRole = !isSelf &&
+                            member.role != "root_admin" &&
+                            (
+                                    device.role == "root_admin" ||
+                                            (device.role == "admin" && member.role == "regular")
+                                    )
+
+                    val canRemove = !isSelf &&
+                            member.role != "root_admin" &&
+                            (
+                                    device.role == "root_admin" ||
+                                            (device.role == "admin" && member.role == "regular")
+                                    )
+
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(
+                            Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                member.username?.let { "@$it" }
+                                    ?: member.userId,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+
+                            if (member.firstName != null || member.lastName != null) {
+                                Text(
+                                    listOfNotNull(
+                                        member.firstName,
+                                        member.lastName
+                                    ).joinToString(" ")
+                                )
+                            }
+
+                            Text("Role: ${member.role}")
+                            if (isSelf) {
+                                Text(
+                                    "You",
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            if (canChangeRole) {
+                                TextButton(
+                                    onClick = { roleTarget = member },
+                                    enabled = !busy
+                                ) {
+                                    Text("Change role")
+                                }
+                            }
+
+                            if (canRemove) {
+                                TextButton(
+                                    onClick = { removeTarget = member },
+                                    enabled = !busy
+                                ) {
+                                    Text(
+                                        "Remove member",
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- Invite users ----------
+
+            if (device.role == "admin" || device.role == "root_admin") {
+                HorizontalDivider()
+
+                Text("Invite user", style = MaterialTheme.typography.titleLarge)
+
+                OutlinedTextField(
+                    value = inviteUsername,
+                    onValueChange = { inviteUsername = it },
+                    label = { Text("Username") },
+                    supportingText = {
+                        Text("Enter the existing SmartChant username.")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+
+                var roleMenuExpanded by remember {
+                    mutableStateOf(false)
+                }
+
+                Box {
+                    OutlinedButton(
+                        onClick = { roleMenuExpanded = true },
+                        enabled = !busy
+                    ) {
+                        Text("Invite as: $inviteRole")
+                    }
+
+                    DropdownMenu(
+                        expanded = roleMenuExpanded,
+                        onDismissRequest = { roleMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("regular") },
+                            onClick = {
+                                inviteRole = "regular"
+                                roleMenuExpanded = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("admin") },
+                            onClick = {
+                                inviteRole = "admin"
+                                roleMenuExpanded = false
+                            }
+                        )
+                        if (device.role == "root_admin") {
+                            DropdownMenuItem(
+                                text = { Text("root_admin") },
+                                onClick = {
+                                    inviteRole = "root_admin"
+                                    roleMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        onInvite(inviteUsername.trim(), inviteRole)
+                        inviteUsername = ""
+                    },
+                    enabled = !busy && inviteUsername.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Send invitation")
+                }
+
+                HorizontalDivider()
+
                 Text(
-                    "Only a root administrator can rename this device.",
+                    "Outgoing invitations",
+                    style = MaterialTheme.typography.titleLarge
+                )
+
+                val pendingInvites = invites.filter {
+                    it.status == "pending"
+                }
+
+                if (pendingInvites.isEmpty()) {
+                    Text("No pending invitations.")
+                } else {
+                    pendingInvites.forEach { invite ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    "Invite to user ${invite.inviteeUserId}",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text("Role: ${invite.role}")
+                                Text("Status: ${invite.status}")
+                                Text("Expires: ${invite.expiresAt}")
+
+                                val canCancel =
+                                    device.role == "root_admin" ||
+                                            invite.invitedBy == currentUserId
+
+                                if (canCancel) {
+                                    TextButton(
+                                        onClick = {
+                                            onCancelInvite(invite.id)
+                                        },
+                                        enabled = !busy
+                                    ) {
+                                        Text(
+                                            "Cancel invitation",
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                HorizontalDivider()
+                Text(
+                    "Only device administrators can invite users or view outgoing invitations.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+
+            // ---------- Delete device ----------
 
             HorizontalDivider()
 
@@ -590,8 +934,10 @@ private fun DeviceDetailScreen(
                 color = MaterialTheme.colorScheme.error
             )
             Text(
-                "Only a root administrator can delete this device. The server will verify your password and permissions."
+                "Only a root administrator can delete this device. " +
+                        "The server will verify your password and permissions."
             )
+
             OutlinedButton(
                 onClick = { deleteDialog = true },
                 enabled = !busy && device.role == "root_admin",
@@ -599,13 +945,73 @@ private fun DeviceDetailScreen(
             ) {
                 Text("Delete device", color = MaterialTheme.colorScheme.error)
             }
-            if (device.role != "root_admin") {
-                Text(
-                    "You need the root_admin role to delete this device.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
         }
+    }
+
+    // Role-change confirmation / selection.
+    roleTarget?.let { member ->
+        val allowedRoles = if (device?.role == "root_admin") {
+            listOf("regular", "admin", "root_admin")
+        } else {
+            listOf("admin")
+        }
+
+        AlertDialog(
+            onDismissRequest = { roleTarget = null },
+            title = { Text("Change member role") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Select the new role for @${member.username ?: member.userId}.")
+                    allowedRoles.forEach { role ->
+                        OutlinedButton(
+                            onClick = {
+                                onChangeRole(member.userId, role)
+                                roleTarget = null
+                            },
+                            enabled = !busy && role != member.role,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(role)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { roleTarget = null }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    // Remove-member confirmation.
+    removeTarget?.let { member ->
+        AlertDialog(
+            onDismissRequest = { removeTarget = null },
+            title = { Text("Remove member?") },
+            text = {
+                Text(
+                    "Remove @${member.username ?: member.userId} from this device? " +
+                            "Their device membership and associated access will be revoked."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        onRemoveMember(member.userId)
+                        removeTarget = null
+                    }
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (deleteDialog) {
@@ -643,6 +1049,7 @@ private fun DeviceDetailScreen(
         )
     }
 }
+
 
 @Composable
 private fun SessionsScreen(

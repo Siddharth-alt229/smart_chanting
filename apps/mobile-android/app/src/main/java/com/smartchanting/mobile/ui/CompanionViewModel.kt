@@ -215,6 +215,9 @@ class CompanionViewModel(context: Context) : Closeable {
                     busy = false,
                     selectedDevice = device
                 )
+
+// Load membership only after the device role is known.
+                loadDeviceAccess(deviceId)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
