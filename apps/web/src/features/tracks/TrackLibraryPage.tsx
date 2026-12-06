@@ -731,8 +731,9 @@ export const TrackLibraryPage: React.FC = () => {
         </button>
       </div>
 
-      <div className="sc-card">
-        <div className="sc-track-toolbar">
+      <div hidden={libraryTab !== "tracks"}>
+        <div className="sc-card">
+          <div className="sc-track-toolbar">
           <div className="sc-field sc-track-search">
             <label htmlFor="track-search">Search tracks</label>
             <input
@@ -848,6 +849,15 @@ export const TrackLibraryPage: React.FC = () => {
             ))}
           </div>
         )}
+      </div>
+      </div>
+
+      <div hidden={libraryTab !== "albums"}>
+        <AlbumManagement
+          deviceId={device.id}
+          tracks={tracks}
+          canEdit={canEdit}
+        />
       </div>
 
       {editingTrack && (
