@@ -597,9 +597,10 @@ fun SanctumScreen(
         }
     }
 
-    BackHandler {
+    BackHandler(enabled = !videoFullscreen) {
         onBack()
     }
+
     BackHandler(enabled = videoFullscreen) {
         videoFullscreen = false
     }
@@ -620,9 +621,20 @@ fun SanctumScreen(
             ) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
-                    factory = { viewContext ->
+                    factory = {  viewContext ->
                         PlayerView(viewContext).apply {
-                            useController = false
+                            useController = true
+
+                            // Show the seek controls for video playback.
+                            showRewindButton = true
+                            showFastForwardButton = true
+
+                            // This is a video player, not an album-navigation screen.
+                            showPreviousButton = false
+                            showNextButton = false
+
+                            // Hide the controls automatically after a short interval.
+                            controllerShowTimeoutMs = 3000
                             player = controller
                         }
                     },
@@ -712,27 +724,34 @@ fun SanctumScreen(
         }
 
         if (showVideo && !videoFullscreen) {
-            Column(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 AndroidView(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
+                        .width(180.dp)
+                        .height(102.dp),
                     factory = { viewContext ->
                         PlayerView(viewContext).apply {
                             useController = false
                             player = controller
                         }
                     },
-                    update = { it.player = controller }
+                    update = {
+                        it.player = controller
+                    }
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Text(
+                        "Video playing",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+
                     TextButton(
                         onClick = { videoFullscreen = true }
                     ) {
