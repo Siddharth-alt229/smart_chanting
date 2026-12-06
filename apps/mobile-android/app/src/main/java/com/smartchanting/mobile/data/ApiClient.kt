@@ -14,8 +14,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
 class ApiClient(
-    @PublishedApi
-    internal val baseUrl: String
+    @PublishedApi internal val baseUrl: String
 ) {
     @PublishedApi
     internal val json = Json {
@@ -41,6 +40,24 @@ class ApiClient(
         token: String? = null
     ): T = execute("POST", path, body, token)
 
+    suspend inline fun <reified T> patch(
+        path: String,
+        body: JsonElement,
+        token: String? = null
+    ): T = execute("PATCH", path, body, token)
+
+    suspend inline fun <reified T> put(
+        path: String,
+        body: JsonElement,
+        token: String? = null
+    ): T = execute("PUT", path, body, token)
+
+    suspend inline fun <reified T> delete(
+        path: String,
+        body: JsonElement? = null,
+        token: String? = null
+    ): T = execute("DELETE", path, body, token)
+
     @PublishedApi
     internal suspend inline fun <reified T> execute(
         method: String,
@@ -56,16 +73,25 @@ class ApiClient(
             builder.header("Authorization", "Bearer $it")
         }
 
+        val payload = body?.let {
+            json.encodeToString(JsonElement.serializer(), it)
+                .toRequestBody(JSON_MEDIA_TYPE)
+        }
+
         when (method) {
             "GET" -> builder.get()
-            "POST" -> {
-                val payload = body?.let {
-                    json.encodeToString(JsonElement.serializer(), it)
-                } ?: "{}"
-
-                builder.post(
-                    payload.toRequestBody(JSON_MEDIA_TYPE)
-                )
+            "POST" -> builder.post(
+                payload ?: "{}".toRequestBody(JSON_MEDIA_TYPE)
+            )
+            "PATCH" -> builder.patch(
+                payload ?: "{}".toRequestBody(JSON_MEDIA_TYPE)
+            )
+            "PUT" -> builder.put(
+                payload ?: "{}".toRequestBody(JSON_MEDIA_TYPE)
+            )
+            "DELETE" -> {
+                if (payload != null) builder.delete(payload)
+                else builder.delete()
             }
             else -> error("Unsupported HTTP method: $method")
         }

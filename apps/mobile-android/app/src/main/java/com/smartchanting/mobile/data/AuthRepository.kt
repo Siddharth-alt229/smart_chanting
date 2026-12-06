@@ -140,6 +140,86 @@ class AuthRepository(
         sessionStore.clear()
     }
 
+
+    suspend fun updateProfile(
+        firstName: String,
+        lastName: String,
+        email: String
+    ): UserProfile {
+        val token = requireAccessToken()
+        return api.patch(
+            "/me",
+            api.json.encodeToJsonElement(
+                UpdateProfileRequest(
+                    firstName = firstName.trim(),
+                    lastName = lastName.trim(),
+                    email = email.trim().lowercase()
+                )
+            ),
+            token
+        )
+    }
+
+    suspend fun changePassword(
+        currentPassword: String,
+        newPassword: String
+    ) {
+        val token = requireAccessToken()
+        api.put<SimpleSuccessResponse>(
+            "/me/password",
+            api.json.encodeToJsonElement(
+                ChangePasswordRequest(currentPassword, newPassword)
+            ),
+            token
+        )
+    }
+
+    suspend fun loadSessions(): List<SessionItem> {
+        val token = requireAccessToken()
+        return api.get<SessionsResponse>("/me/sessions", token).sessions
+    }
+
+    suspend fun revokeSession(sessionId: String) {
+        val token = requireAccessToken()
+        api.delete<SimpleSuccessResponse>(
+            "/me/sessions/${sessionId}",
+            token = token
+        )
+    }
+
+    suspend fun loadDevices(): List<LinkedDevice> {
+        val token = requireAccessToken()
+        return api.get<LinkedDevicesResponse>("/me/devices", token).devices
+    }
+
+    suspend fun loadDevice(deviceId: String): DeviceDetail {
+        val token = requireAccessToken()
+        return api.get("/devices/$deviceId", token)
+    }
+
+    suspend fun renameDevice(
+        deviceId: String,
+        name: String
+    ) {
+        val token = requireAccessToken()
+        api.patch<SimpleSuccessResponse>(
+            "/devices/$deviceId",
+            api.json.encodeToJsonElement(RenameDeviceRequest(name)),
+            token
+        )
+    }
+
+    suspend fun deleteAccount(password: String) {
+        val token = requireAccessToken()
+        api.delete<SimpleSuccessResponse>(
+            "/me",
+            api.json.encodeToJsonElement(DeleteAccountRequest(password)),
+            token
+        )
+        clearSession()
+    }
+
+
     companion object {
         fun create(sessionStore: SessionStore): AuthRepository {
             return AuthRepository(
