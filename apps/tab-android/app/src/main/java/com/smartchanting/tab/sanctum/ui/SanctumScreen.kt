@@ -67,6 +67,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.smartchanting.tab.remote.ExternalMediaSessionMonitor
+import com.smartchanting.tab.remote.HubCommandMessage
+import com.smartchanting.tab.sanctum.playback.SanctumPlaybackService
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.UUID
 
 private enum class SanctumTab {
     TRACKS,
@@ -124,6 +129,31 @@ fun SanctumScreen(
     }
 
     val scope = rememberCoroutineScope()
+
+    fun issueSanctumCommand(
+        type: String,
+        args: kotlinx.serialization.json.JsonObject =
+            kotlinx.serialization.json.JsonObject(emptyMap())
+    ) {
+        scope.launch {
+            val result = SanctumPlaybackService.executeRemoteCommand(
+                context,
+                HubCommandMessage(
+                    kind = "command",
+                    seq = 0L,
+                    commandId = UUID.randomUUID().toString(),
+                    type = type,
+                    args = args
+                )
+            )
+
+            if (!result.ok) {
+                playbackNotice = result.reason ?: "Command failed."
+            } else {
+                playbackNotice = null
+            }
+        }
+    }
 
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var albums by remember { mutableStateOf<List<Album>>(emptyList()) }
@@ -424,21 +454,12 @@ fun SanctumScreen(
     }
 
     fun playTrack(track: Track) {
-        scope.launch {
-            val item = buildMediaItem(track)
-
-            if (item == null) {
-                playbackNotice =
-                    "'${track.title}' is not locally available or failed verification."
-                return@launch
+        issueSanctumCommand(
+            type = "playTrack",
+            args = buildJsonObject {
+                put("trackId", track.id)
             }
-
-            startPlayback(
-                items = listOf(item),
-                albumMode = false,
-                loop = false
-            )
-        }
+        )
     }
 
     suspend fun playAlbumIndex(index: Int) {
@@ -477,71 +498,18 @@ fun SanctumScreen(
     }
 
     fun skipAlbumTrack(offset: Int) {
-        if (!currentIsAlbum || albumTrackIds.isEmpty()) return
-
-        val nextIndex = Math.floorMod(
-            albumIndex + offset,
-            albumTrackIds.size
+        issueSanctumCommand(
+            if (offset > 0) "skipNext" else "skipPrevious"
         )
-
-        scope.launch {
-            playAlbumIndex(nextIndex)
-        }
     }
 
     fun playAlbum(album: Album) {
-        scope.launch {
-            val trackMap = tracks.associateBy { it.id }
-            val playableItems = mutableListOf<Pair<String, MediaItem>>()
-            val unavailable = mutableListOf<String>()
-
-            for (trackId in album.trackIds) {
-                val track = trackMap[trackId]
-
-                if (track == null) {
-                    unavailable += trackId
-                    continue
-                }
-
-                val item = buildMediaItem(track)
-
-                if (item == null) {
-                    unavailable += track.title
-                } else {
-                    playableItems += trackId to item
-                }
+        issueSanctumCommand(
+            type = "playAlbum",
+            args = buildJsonObject {
+                put("albumId", album.id)
             }
-
-            if (playableItems.isEmpty()) {
-                playbackNotice = "This album has no locally playable tracks."
-                return@launch
-            }
-
-            albumTrackIds = playableItems.map { it.first }
-            currentAlbumId = album.id
-            currentAlbumName = album.name
-            albumIndex = 0
-            albumAutoplayEnabled = true
-            loopEnabled = false
-
-            val activeController = controller ?: return@launch
-
-            activeController.stop()
-            activeController.clearMediaItems()
-            activeController.setMediaItem(playableItems.first().second)
-            activeController.repeatMode = Player.REPEAT_MODE_OFF
-            activeController.prepare()
-            activeController.play()
-
-            currentIsAlbum = true
-            externalMedia = false
-
-            playbackNotice = if (unavailable.isNotEmpty()) {
-                "Skipped ${unavailable.size} unavailable track(s)."
-            } else {
-                null
-            }
-        }
+        )
     }
 
     LaunchedEffect(
@@ -982,7 +950,12 @@ fun SanctumScreen(
                             FilterChip(
                                 selected = albumAutoplayEnabled,
                                 onClick = {
-                                    albumAutoplayEnabled = !albumAutoplayEnabled
+                                    issueSanctumCommand(
+                                        "setAutoplay",
+                                        buildJsonObject {
+                                            put("enabled", !albumAutoplayEnabled)
+                                        }
+                                    )
                                 },
                                 label = {
                                     Text(
@@ -997,16 +970,12 @@ fun SanctumScreen(
                             FilterChip(
                                 selected = loopEnabled,
                                 onClick = {
-                                    val next = !loopEnabled
-                                    loopEnabled = next
-
-                                    if (!currentIsAlbum) {
-                                        controller?.repeatMode = if (next) {
-                                            Player.REPEAT_MODE_ONE
-                                        } else {
-                                            Player.REPEAT_MODE_OFF
+                                    issueSanctumCommand(
+                                        "setLoop",
+                                        buildJsonObject {
+                                            put("enabled", !loopEnabled)
                                         }
-                                    }
+                                    )
                                 },
                                 label = {
                                     Text(

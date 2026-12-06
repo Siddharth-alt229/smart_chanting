@@ -19,6 +19,12 @@ import com.smartchanting.tab.media.storage.HashingService
 import com.smartchanting.tab.media.storage.MediaStorageManager
 import com.smartchanting.tab.data.sync.IncomingLyricsTransferCoordinator
 import com.smartchanting.tab.data.sync.IncomingMediaTransferCoordinator
+import com.smartchanting.tab.media.library.MediaLibraryRepository
+import com.smartchanting.tab.media.metadata.MediaMetadataReader
+import com.smartchanting.tab.data.repository.LocalSyncOutboxRepository
+import com.smartchanting.tab.media.storage.HashingService
+import com.smartchanting.tab.media.storage.MediaStorageManager
+import com.smartchanting.tab.media.id.UuidV4IdGenerator
 
 class SmartChantingApp : Application() {
 
@@ -107,6 +113,23 @@ class SmartChantingApp : Application() {
             lyricsCoordinator = lyricsTransferCoordinator,
             incomingLyricsCoordinator = incomingLyricsTransferCoordinator,
             incomingMediaCoordinator = incomingMediaTransferCoordinator
+        )
+    }
+
+    fun createMediaLibrary(deviceId: String): MediaLibraryRepository {
+        val idGenerator = UuidV4IdGenerator()
+
+        return MediaLibraryRepository(
+            dao = mediaDao,
+            storageManager = MediaStorageManager(applicationContext),
+            hashingService = HashingService(),
+            metadataReader = MediaMetadataReader(),
+            idGenerator = idGenerator,
+            syncOutbox = LocalSyncOutboxRepository(
+                dao = mediaDao,
+                idGenerator = idGenerator
+            ),
+            canonicalDeviceId = deviceId
         )
     }
 

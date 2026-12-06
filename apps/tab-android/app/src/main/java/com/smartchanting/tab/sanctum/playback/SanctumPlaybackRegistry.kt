@@ -13,7 +13,9 @@ data class SanctumPlaybackSnapshot(
     val loop: Boolean,
     val autoplay: Boolean,
     val positionMs: Long,
-    val durationMs: Long
+    val durationMs: Long,
+    val albumTrackIds: List<String>,
+    val albumIndex: Int
 )
 
 object SanctumPlaybackRegistry {
@@ -28,7 +30,7 @@ object SanctumPlaybackRegistry {
     private var trackTitle: String? = null
 
     @Volatile
-    private var isAlbum: Boolean = false
+    private var isAlbum = false
 
     @Volatile
     private var albumId: String? = null
@@ -37,10 +39,15 @@ object SanctumPlaybackRegistry {
     private var albumName: String? = null
 
     @Volatile
-    private var loop: Boolean = false
+    private var loop = false
 
     @Volatile
-    private var autoplay: Boolean = false
+    private var autoplay = false
+    @Volatile
+    private var albumTrackIds: List<String> = emptyList()
+
+    @Volatile
+    private var albumIndex: Int = 0
 
     fun attachPlayer(value: Player?) {
         player = value
@@ -54,7 +61,9 @@ object SanctumPlaybackRegistry {
         albumId: String?,
         albumName: String?,
         loop: Boolean,
-        autoplay: Boolean
+        autoplay: Boolean,
+        albumTrackIds: List<String> = emptyList(),
+        albumIndex: Int = 0
     ) {
         this.trackId = trackId
         this.trackTitle = trackTitle
@@ -63,6 +72,8 @@ object SanctumPlaybackRegistry {
         this.albumName = albumName
         this.loop = loop
         this.autoplay = autoplay
+        this.albumTrackIds = albumTrackIds.toList()
+        this.albumIndex = albumIndex
     }
 
     fun clear() {
@@ -74,7 +85,9 @@ object SanctumPlaybackRegistry {
             albumId = null,
             albumName = null,
             loop = false,
-            autoplay = false
+            autoplay = false,
+            albumTrackIds = emptyList(),
+            albumIndex = 0
         )
     }
 
@@ -84,8 +97,6 @@ object SanctumPlaybackRegistry {
 
         val resolvedTrackId = trackId
             ?: item.mediaId.takeIf { it.isNotBlank() }
-            ?: item.localConfiguration?.uri?.toString()
-                ?.let { "file:$it" }
             ?: "unknown"
 
         val resolvedTitle = trackTitle
@@ -100,7 +111,9 @@ object SanctumPlaybackRegistry {
             albumId = if (isAlbum) albumId else null,
             albumName = if (isAlbum) albumName else null,
             loop = loop,
-            autoplay = if (isAlbum) autoplay else false,
+            autoplay = isAlbum && autoplay,
+            albumTrackIds = albumTrackIds,
+            albumIndex = albumIndex,
             positionMs = activePlayer.currentPosition.coerceAtLeast(0L),
             durationMs = activePlayer.duration.takeIf { it > 0L } ?: 0L
         )
