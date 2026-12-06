@@ -130,31 +130,6 @@ fun SanctumScreen(
 
     val scope = rememberCoroutineScope()
 
-    fun issueSanctumCommand(
-        type: String,
-        args: kotlinx.serialization.json.JsonObject =
-            kotlinx.serialization.json.JsonObject(emptyMap())
-    ) {
-        scope.launch {
-            val result = SanctumPlaybackService.executeRemoteCommand(
-                context,
-                HubCommandMessage(
-                    kind = "command",
-                    seq = 0L,
-                    commandId = UUID.randomUUID().toString(),
-                    type = type,
-                    args = args
-                )
-            )
-
-            if (!result.ok) {
-                playbackNotice = result.reason ?: "Command failed."
-            } else {
-                playbackNotice = null
-            }
-        }
-    }
-
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var albums by remember { mutableStateOf<List<Album>>(emptyList()) }
 
@@ -199,6 +174,31 @@ fun SanctumScreen(
     }
     var playbackNotice by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+
+    fun issueSanctumCommand(
+        type: String,
+        args: kotlinx.serialization.json.JsonObject =
+            kotlinx.serialization.json.JsonObject(emptyMap())
+    ) {
+        scope.launch {
+            val result = SanctumPlaybackService.executeRemoteCommand(
+                context,
+                HubCommandMessage(
+                    kind = "command",
+                    seq = 0L,
+                    commandId = UUID.randomUUID().toString(),
+                    type = type,
+                    args = args
+                )
+            )
+
+            if (!result.ok) {
+                playbackNotice = result.reason ?: "Command failed."
+            } else {
+                playbackNotice = null
+            }
+        }
+    }
 
     // Connect to the persistent MediaSession service.
     val controllerFuture = remember(context) {
@@ -287,6 +287,47 @@ fun SanctumScreen(
 
         onDispose {
             activeController.removeListener(listener)
+        }
+    }
+
+    LaunchedEffect(controller) {
+        while (true) {
+            val snapshot = SanctumPlaybackRegistry.snapshot()
+
+            if (snapshot != null) {
+                currentTrackId = snapshot.trackId
+                currentIsAlbum = snapshot.isAlbum
+                currentAlbumId = snapshot.albumId
+                currentAlbumName = snapshot.albumName
+
+                loopEnabled = snapshot.loop
+                albumAutoplayEnabled = snapshot.autoplay
+
+                albumTrackIds = snapshot.albumTrackIds
+                albumIndex = snapshot.albumIndex
+
+                currentPosition = snapshot.positionMs
+                duration = snapshot.durationMs
+
+                isPlaying = snapshot.state == "playing"
+            } else {
+                currentTrackId = null
+                currentIsAlbum = false
+                currentAlbumId = null
+                currentAlbumName = null
+
+                loopEnabled = false
+                albumAutoplayEnabled = false
+
+                albumTrackIds = emptyList()
+                albumIndex = 0
+
+                currentPosition = 0L
+                duration = 0L
+                isPlaying = false
+            }
+
+            delay(500L)
         }
     }
 
@@ -391,68 +432,6 @@ fun SanctumScreen(
         }
     }
 
-
-
-    suspend fun buildMediaItem(track: Track): MediaItem? {
-        return when (val result = repository.getLocalMedia(track.id)) {
-            is LocalMediaResult.Playable -> {
-                MediaItem.Builder()
-                    .setMediaId(track.id)
-                    .setUri(Uri.fromFile(result.localFile))
-                    .setMediaMetadata(
-                        MediaMetadata.Builder()
-                            .setTitle(track.title)
-                            .setArtist("Smart Chanting")
-                            .build()
-                    )
-                    .build()
-            }
-
-            else -> null
-        }
-    }
-
-    fun startPlayback(
-        items: List<MediaItem>,
-        albumMode: Boolean,
-        loop: Boolean
-    ) {
-        val activeController = controller ?: return
-
-        if (items.isEmpty()) {
-            playbackNotice = "No locally available media files to play."
-            return
-        }
-
-        activeController.stop()
-        activeController.clearMediaItems()
-        activeController.setMediaItems(items, 0, 0L)
-
-        currentIsAlbum = albumMode
-        loopEnabled = loop
-
-        if (!albumMode) {
-            currentAlbumId = null
-            currentAlbumName = null
-            albumTrackIds = emptyList()
-            albumIndex = 0
-            albumAutoplayEnabled = false
-        }
-
-        activeController.repeatMode = when {
-            albumMode -> Player.REPEAT_MODE_OFF
-            loop -> Player.REPEAT_MODE_ONE
-            else -> Player.REPEAT_MODE_OFF
-        }
-
-        activeController.prepare()
-        activeController.play()
-
-        externalMedia = false
-        externalMediaIsVideo = false
-        playbackNotice = null
-    }
-
     fun playTrack(track: Track) {
         issueSanctumCommand(
             type = "playTrack",
@@ -460,41 +439,6 @@ fun SanctumScreen(
                 put("trackId", track.id)
             }
         )
-    }
-
-    suspend fun playAlbumIndex(index: Int) {
-        if (index !in albumTrackIds.indices) return
-
-        val trackId = albumTrackIds[index]
-        val track = tracks.firstOrNull { it.id == trackId }
-
-        if (track == null) {
-            playbackNotice = "The selected album track is no longer available."
-            return
-        }
-
-        val item = buildMediaItem(track)
-
-        if (item == null) {
-            playbackNotice = "'${track.title}' is not locally available."
-            return
-        }
-
-        val activeController = controller ?: return
-
-        albumIndex = index
-        endedHandledForTrackId = null
-
-        activeController.stop()
-        activeController.clearMediaItems()
-        activeController.setMediaItem(item)
-        activeController.repeatMode = Player.REPEAT_MODE_OFF
-        activeController.prepare()
-        activeController.play()
-
-        currentIsAlbum = true
-        externalMedia = false
-        playbackNotice = null
     }
 
     fun skipAlbumTrack(offset: Int) {
@@ -512,45 +456,6 @@ fun SanctumScreen(
         )
     }
 
-    LaunchedEffect(
-        playbackState,
-        currentIsAlbum,
-        albumAutoplayEnabled,
-        loopEnabled,
-        albumIndex,
-        albumTrackIds,
-        currentTrackId
-    ) {
-        if (
-            playbackState != Player.STATE_ENDED ||
-            !currentIsAlbum ||
-            !albumAutoplayEnabled ||
-            currentTrackId == null ||
-            endedHandledForTrackId == currentTrackId
-        ) {
-            return@LaunchedEffect
-        }
-
-        endedHandledForTrackId = currentTrackId
-
-        val nextIndex = albumIndex + 1
-
-        when {
-            nextIndex < albumTrackIds.size -> {
-                playAlbumIndex(nextIndex)
-            }
-
-            loopEnabled -> {
-                playAlbumIndex(0)
-            }
-
-            else -> {
-                // Album has finished and album looping is disabled.
-                // Leave the player at the end.
-            }
-        }
-    }
-
     LaunchedEffect(controller, isPlaying) {
         val activeController = controller ?: return@LaunchedEffect
 
@@ -563,35 +468,6 @@ fun SanctumScreen(
 
             delay(500L)
         }
-    }
-
-    LaunchedEffect(
-        controller,
-        currentTrackId,
-        currentIsAlbum,
-        currentAlbumId,
-        currentAlbumName,
-        loopEnabled,
-        albumAutoplayEnabled,
-        tracks
-    ) {
-        val activeController = controller ?: return@LaunchedEffect
-        val item = activeController.currentMediaItem
-            ?: return@LaunchedEffect
-
-        val track = tracks.firstOrNull { it.id == currentTrackId }
-
-        SanctumPlaybackRegistry.updateMetadata(
-            trackId = currentTrackId,
-            trackTitle = track?.title
-                ?: item.mediaMetadata.title?.toString()
-                ?: "External file",
-            isAlbum = currentIsAlbum,
-            albumId = currentAlbumId,
-            albumName = currentAlbumName,
-            loop = loopEnabled,
-            autoplay = currentIsAlbum && albumAutoplayEnabled
-        )
     }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -999,9 +875,13 @@ fun SanctumScreen(
         ) {
             Card(
                 modifier = if (lyricsContent.isNotEmpty()) {
-                    Modifier.weight(1f).fillMaxHeight()
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
                 } else {
-                    Modifier.fillMaxWidth().fillMaxHeight()
+                    Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight()
                 }
             ) {
                 when {

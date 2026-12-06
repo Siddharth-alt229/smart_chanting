@@ -68,9 +68,21 @@ class SanctumPlaybackService : MediaSessionService() {
             currentTrackTitle =
                 mediaItem?.mediaMetadata?.title?.toString()
 
-            if (currentIsAlbum && id != null) {
-                val index = albumTrackIds.indexOf(id)
-                if (index >= 0) albumIndex = index
+            if (currentIsAlbum) {
+                val index = id?.let { albumTrackIds.indexOf(it) } ?: -1
+
+                if (index >= 0) {
+                    albumIndex = index
+                } else {
+                    // A different item was loaded outside the service's album queue.
+                    currentIsAlbum = false
+                    albumTrackIds = emptyList()
+                    albumIndex = 0
+                    currentAlbumId = null
+                    currentAlbumName = null
+                    loopEnabled = false
+                    autoplayEnabled = false
+                }
             }
 
             publishSnapshot()
@@ -172,13 +184,6 @@ class SanctumPlaybackService : MediaSessionService() {
         val activePlayer = player
             ?: return RemoteCommandOutcome(false, "SANCTUM_NOT_READY")
 
-        activePlayer.stop()
-        activePlayer.clearMediaItems()
-        activePlayer.setMediaItem(resolved.second)
-        activePlayer.repeatMode = Player.REPEAT_MODE_OFF
-        activePlayer.prepare()
-        activePlayer.play()
-
         albumTrackIds = emptyList()
         albumIndex = 0
         currentAlbumId = null
@@ -188,6 +193,13 @@ class SanctumPlaybackService : MediaSessionService() {
         loopEnabled = false
         autoplayEnabled = false
         endedHandled = false
+
+        activePlayer.stop()
+        activePlayer.clearMediaItems()
+        activePlayer.setMediaItem(resolved.second)
+        activePlayer.repeatMode = Player.REPEAT_MODE_OFF
+        activePlayer.prepare()
+        activePlayer.play()
 
         publishSnapshot()
         return RemoteCommandOutcome(true)
