@@ -7,8 +7,10 @@ import { ErrorMessage } from "../components/ErrorMessage";
 import { LoadingState } from "../components/LoadingState";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { sendPlaybackCommand } from "../lib/playbackCommands";
-import type { PlaybackCommand } from "../types/contracts";
-import { sendPlaybackCommand } from "../../lib/playbackCommands";
+import type {
+  PlaybackCommand,
+  PlayerSource,
+} from "../types/contracts";
 import type {
   CreatedServiceTokenResponse,
   DeviceDetailResponse,
@@ -180,8 +182,6 @@ export const DevicePage: React.FC = () => {
   const [copiedToken, setCopiedToken] = useState(false);
   const [tokenToRevoke, setTokenToRevoke] = useState<ServiceTokenPublicDTO | null>(null);
   const [revokingToken, setRevokingToken] = useState(false);
-
-  const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
 
   const applyStatusSnapshot = useCallback((normalized: DeviceStatusResponse) => {
     if (typeof normalized.volume === "number" && Number.isFinite(normalized.volume)) {
@@ -709,27 +709,6 @@ export const DevicePage: React.FC = () => {
     }
   };
 
-  const playTrackOnTablet = async (track: DeviceTrack) => {
-  if (!deviceId) return;
-
-  setPlayingTrackId(track.id);
-  setActionError(null);
-  setStatusMessage("");
-
-  try {
-    await sendPlaybackCommand(deviceId, {
-      type: "playTrack",
-      args: { trackId: track.id },
-    });
-
-    setStatusMessage(`Playing "${track.title}" on tablet.`);
-  } catch (error) {
-    setActionError(error);
-  } finally {
-    setPlayingTrackId(null);
-  }
-};
-
   if (loading) {
     return <LoadingState label="Loading device details..." />;
   }
@@ -932,6 +911,183 @@ const albumControlsDisabled =
             +
           </button>
         </div>
+
+        <div className="sc-divider" />
+
+        <h3>Media Player</h3>
+
+        <dl className="sc-meta-grid">
+          <div>
+            <dt>Player</dt>
+            <dd>
+              {tabletStatus?.player === "sanctum"
+                ? "Sanctum"
+                : tabletStatus?.player === "external"
+                  ? "External application"
+                  : "None"}
+            </dd>
+          </div>
+
+          <div>
+            <dt>Playback</dt>
+            <dd>
+              {currentPlayback
+                ? currentPlayback.state === "playing" ? "Playing" : "Paused"
+                : "Not playing"}
+            </dd>
+          </div>
+
+          <div>
+            <dt>Current media</dt>
+            <dd>{currentPlayback?.trackTitle ?? "—"}</dd>
+          </div>
+
+          <div>
+            <dt>Album</dt>
+            <dd>
+              {currentPlayback?.isAlbum
+                ? currentPlayback.albumName ?? "Unknown album"
+                : "No album"}
+            </dd>
+          </div>
+
+          <div>
+            <dt>Loop</dt>
+            <dd>
+              {currentPlayback ? (currentPlayback.loop ? "On" : "Off") : "—"}
+            </dd>
+          </div>
+
+          <div>
+            <dt>Autoplay</dt>
+            <dd>
+              {currentPlayback?.isAlbum
+                ? currentPlayback.autoplay ? "On" : "Off"
+                : "—"}
+            </dd>
+          </div>
+        </dl>
+
+        {currentPlayback && (
+          <div className="sc-field">
+            <label>
+              Position: {formatPlaybackTime(currentPlayback.positionMs)}
+              {" / "}
+              {formatPlaybackTime(currentPlayback.durationMs)}
+            </label>
+
+            <progress
+              value={
+                currentPlayback.durationMs > 0
+                  ? Math.min(currentPlayback.positionMs, currentPlayback.durationMs)
+                  : 0
+              }
+              max={Math.max(currentPlayback.durationMs, 1)}
+              style={{ width: "100%" }}
+            />
+          </div>
+        )}
+
+        <ErrorMessage error={playbackError} context="tablet_playback" />
+
+        {playbackFeedback && (
+          <div className="sc-alert sc-alert-success" role="status">
+            {playbackFeedback}
+          </div>
+        )}
+
+        <div className="sc-actions-row">
+          <button
+            type="button"
+            className="sc-btn sc-btn-secondary"
+            disabled={playbackControlsDisabled}
+            onClick={() =>
+              void sendPlayerCommand({ type: "seekBy", args: { seconds: -10 } })
+            }
+          >
+            −10s
+          </button>
+
+          <button
+            type="button"
+            className="sc-btn sc-btn-primary"
+            disabled={playbackControlsDisabled}
+            onClick={() =>
+              void sendPlayerCommand({
+                type: currentPlayback?.state === "playing" ? "pause" : "play",
+                args: {},
+              })
+            }
+          >
+            {currentPlayback?.state === "playing" ? "Pause" : "Play"}
+          </button>
+
+          <button
+            type="button"
+            className="sc-btn sc-btn-secondary"
+            disabled={playbackControlsDisabled}
+            onClick={() =>
+              void sendPlayerCommand({ type: "seekBy", args: { seconds: 10 } })
+            }
+          >
+            +10s
+          </button>
+        </div>
+
+        <div className="sc-actions-row">
+          <button
+            type="button"
+            className="sc-btn sc-btn-secondary"
+            disabled={albumControlsDisabled}
+            onClick={() =>
+              void sendPlayerCommand({ type: "skipPrevious", args: {} })
+            }
+          >
+            Previous track
+          </button>
+
+          <button
+            type="button"
+            className="sc-btn sc-btn-secondary"
+            disabled={albumControlsDisabled}
+            onClick={() =>
+              void sendPlayerCommand({ type: "skipNext", args: {} })
+            }
+          >
+            Next track
+          </button>
+        </div>
+
+        <div className="sc-actions-row">
+          <button
+            type="button"
+            className="sc-btn sc-btn-secondary"
+            disabled={playbackControlsDisabled}
+            onClick={() =>
+              void sendPlayerCommand({
+                type: "setLoop",
+                args: { enabled: !currentPlayback?.loop },
+              })
+            }
+          >
+            {currentPlayback?.loop ? "Disable loop" : "Enable loop"}
+          </button>
+
+          <button
+            type="button"
+            className="sc-btn sc-btn-secondary"
+            disabled={albumControlsDisabled}
+            onClick={() =>
+              void sendPlayerCommand({
+                type: "setAutoplay",
+                args: { enabled: !currentPlayback?.autoplay },
+              })
+            }
+          >
+            {currentPlayback?.autoplay ? "Disable autoplay" : "Enable autoplay"}
+          </button>
+        </div>
+
       </div>
 
       {/* Device Details */}

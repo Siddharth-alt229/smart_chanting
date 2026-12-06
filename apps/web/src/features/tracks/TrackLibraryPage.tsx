@@ -7,6 +7,7 @@ import { LoadingState } from "../../components/LoadingState";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CreateTrackDialog } from "./CreateTrackDialog";
 import { AlbumManagement } from "./AlbumManagement";
+import { sendPlaybackCommand } from "../../lib/playbackCommands";
 import type {
   DeviceDetailResponse,
   DeviceTrack,
@@ -113,6 +114,7 @@ export const TrackLibraryPage: React.FC = () => {
   const [uploadProgress, setUploadProgress] = useState("");
   const [lyricsError, setLyricsError] = useState<unknown>(null);
   const [creatingTrack, setCreatingTrack] = useState(false);
+  const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
 
   const [libraryTab, setLibraryTab] = useState<"tracks" | "albums">("tracks");
 
@@ -254,6 +256,27 @@ export const TrackLibraryPage: React.FC = () => {
       setActionError(error);
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const playTrackOnTablet = async (track: DeviceTrack) => {
+    if (!deviceId) return;
+
+    setPlayingTrackId(track.id);
+    setActionError(null);
+    setStatusMessage("");
+
+    try {
+      await sendPlaybackCommand(deviceId, {
+        type: "playTrack",
+        args: { trackId: track.id },
+      });
+
+      setStatusMessage(`Playing "${track.title}" on tablet.`);
+    } catch (error) {
+      setActionError(error);
+    } finally {
+      setPlayingTrackId(null);
     }
   };
 
@@ -793,6 +816,14 @@ export const TrackLibraryPage: React.FC = () => {
                 </div>
 
                 <div className="sc-actions-row sc-track-actions">
+                  <button
+                    type="button"
+                    className="sc-btn sc-btn-primary sc-btn-sm"
+                    disabled={playingTrackId !== null}
+                    onClick={() => void playTrackOnTablet(track)}
+                  >
+                    {playingTrackId === track.id ? "Sending…" : "Play on tablet"}
+                  </button>
                   {track.media_type === "audio" && track.lyrics.length > 0 && (
                     <button
                       type="button"
