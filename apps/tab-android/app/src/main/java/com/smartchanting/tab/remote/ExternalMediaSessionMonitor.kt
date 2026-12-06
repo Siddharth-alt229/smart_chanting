@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.media.session.MediaSessionManager
 import android.provider.Settings
-import android.text.TextUtils
 
 object ExternalMediaSessionMonitor {
 

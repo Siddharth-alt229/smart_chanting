@@ -28,7 +28,7 @@ import android.content.Context
 import com.smartchanting.tab.sanctum.playback.SanctumPlaybackRegistry
 
 class HubSocket(
-    rivate val context: Context,
+    private val context: Context,
     private val scope: CoroutineScope,
     private val authRepository: AuthRepository,
     private val volumeController: VolumeController,
@@ -53,9 +53,6 @@ class HubSocket(
 
     @Volatile
     private var helloSentForCurrentSocket: Boolean = false
-
-    @Volatile
-    private var lastReportedStep: Int? = null
 
     @Volatile
     private var stabilityProvedForCurrentSocket: Boolean = false
@@ -264,7 +261,6 @@ class HubSocket(
                 }
                 activeWebSocket = webSocket
                 helloSentForCurrentSocket = false
-                lastReportedStep = null
                 stabilityProvedForCurrentSocket = false
                 lastPongReceivedAtMs = 0L
                 awaitPongDeadlineMs = 0L
@@ -355,28 +351,6 @@ class HubSocket(
             }
             ws.close(1000, "Closing connection")
         }
-    }
-
-    private suspend fun sendHelloThenInitialStatus(webSocket: WebSocket) {
-        val hello = HubHelloMessage(
-            kind = "hello",
-            protocol = 1,
-            appVersion = appVersion
-        )
-        val helloOk = sendJson(webSocket, json.encodeToString(hello))
-        if (!helloOk) return
-        helloSentForCurrentSocket = true
-
-        val snapshot = volumeController.readSnapshot()
-        lastReportedStep = snapshot.volumeStep
-        val status = HubStatusMessage(
-            kind = "status",
-            volume = snapshot.volume,
-            volumeStep = snapshot.volumeStep,
-            volumeSteps = snapshot.volumeSteps,
-            reportedAt = formatIsoUtcNow()
-        )
-        sendJson(webSocket, json.encodeToString(status))
     }
 
 

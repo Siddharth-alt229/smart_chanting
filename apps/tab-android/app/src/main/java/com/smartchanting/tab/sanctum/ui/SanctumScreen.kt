@@ -73,29 +73,6 @@ private enum class SanctumTab {
     ALBUMS
 }
 
-val lifecycleOwner = LocalLifecycleOwner.current
-
-var notificationAccessGranted by remember {
-    mutableStateOf(
-        ExternalMediaSessionMonitor.hasNotificationAccess(context)
-    )
-}
-
-DisposableEffect(lifecycleOwner, context) {
-    val observer = LifecycleEventObserver { _, event ->
-        if (event == Lifecycle.Event.ON_RESUME) {
-            notificationAccessGranted =
-                ExternalMediaSessionMonitor.hasNotificationAccess(context)
-        }
-    }
-
-    lifecycleOwner.lifecycle.addObserver(observer)
-
-    onDispose {
-        lifecycleOwner.lifecycle.removeObserver(observer)
-    }
-}
-
 @Composable
 fun SanctumScreen(
     session: ActiveSession,
@@ -103,6 +80,29 @@ fun SanctumScreen(
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as SmartChantingApp
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var notificationAccessGranted by remember {
+        mutableStateOf(
+            ExternalMediaSessionMonitor.hasNotificationAccess(context)
+        )
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationAccessGranted =
+                    ExternalMediaSessionMonitor.hasNotificationAccess(context)
+            }
+        }
+
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val storage = remember(context) {
         MediaStorageManager(context)
@@ -741,7 +741,24 @@ fun SanctumScreen(
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!notificationAccessGranted) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                )
+                            }
+                        }
+                    ) {
+                        Text("Enable external detection")
+                    }
+                }
+
                 OutlinedButton(
                     onClick = {
                         filePicker.launch(
