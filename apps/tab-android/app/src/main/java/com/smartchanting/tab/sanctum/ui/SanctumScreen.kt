@@ -851,7 +851,13 @@ fun SanctumScreen(
                 .weight(1f),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Card(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            Card(
+                modifier = if (lyricsContent.isNotEmpty()) {
+                    Modifier.weight(1f).fillMaxHeight()
+                } else {
+                    Modifier.fillMaxWidth().fillMaxHeight()
+                }
+            ) {
                 when {
                     loading -> {
                         Box(
@@ -946,49 +952,72 @@ fun SanctumScreen(
                 }
             }
 
-            Card(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        "Lyrics",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
 
-                    Text(
-                        currentTrack?.title ?: "Select a library track",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    if (lyricsContent.isEmpty()) {
+            if (lyricsContent.isNotEmpty()) {
+                Card(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            if (currentTrack == null) {
-                                "Lyrics will appear here when a library track is playing."
-                            } else {
-                                "No locally available lyrics for this track."
-                            },
-                            style = MaterialTheme.typography.bodyMedium
+                            "Lyrics",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
                         )
-                    } else {
+
+                        Text(
+                            currentTrack?.title ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
                         LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            state = lyricsListState,
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(lyricsContent) { (language, content) ->
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
+                            lyricsContent.forEach { languageLyrics ->
+
+                                // Language heading
+                                item(key = "language-${languageLyrics.language}") {
                                     Text(
-                                        language,
-                                        fontWeight = FontWeight.SemiBold
+                                        languageLyrics.language,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.titleSmall
                                     )
+                                }
+
+                                // Timestamped lyric lines
+                                items(
+                                    languageLyrics.lines.size,
+                                    key = { index ->
+                                        "${languageLyrics.language}-line-$index"
+                                    }
+                                ) { index ->
+                                    val line = languageLyrics.lines[index]
+                                    val activeIndex =
+                                        activeLyricsIndices[languageLyrics.language] ?: -1
+                                    val isActive = index == activeIndex
+
                                     Text(
-                                        content,
-                                        style = MaterialTheme.typography.bodyMedium
+                                        text = line.text,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontFamily = lyricFontFamily(
+                                            languageLyrics.language
+                                        ),
+                                        fontWeight = if (isActive) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        },
+                                        color = if (isActive) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
                                     )
                                 }
                             }
@@ -996,6 +1025,7 @@ fun SanctumScreen(
                     }
                 }
             }
+
         }
     }
 }
