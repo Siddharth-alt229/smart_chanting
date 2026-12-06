@@ -637,6 +637,25 @@ interface MediaDao {
     @Query("SELECT * FROM albums WHERE _id = :albumId LIMIT 1")
     suspend fun getAlbumById(albumId: String): AlbumEntity?
 
+    @Query(
+        """
+    SELECT * FROM albums
+    WHERE cloud_album_id = :cloudAlbumId
+    LIMIT 1
+    """
+    )
+    suspend fun getAlbumByCloudId(cloudAlbumId: String): AlbumEntity?
+
+    @Query(
+        """
+    SELECT device_id FROM tracks
+    UNION
+    SELECT device_id FROM albums
+    LIMIT 1
+    """
+    )
+    suspend fun getAnyDeviceId(): String?
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAlbumIfAbsent(album: AlbumEntity): Long
 

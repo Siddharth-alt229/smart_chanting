@@ -102,6 +102,121 @@ class TabletSyncEngine(
         }
     }
 
+    private suspend fun applyIncomingAlbumSnapshot(
+        cloudAlbumId: String,
+        payload: JsonObject
+    ) {
+        val existing = dao.getAlbumByCloudId(cloudAlbumId)
+
+        val name = payload["name"]
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?: existing?.name
+            ?: error("album event $cloudAlbumId has no name.")
+
+        val description = payload["description"]
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?: existing?.description
+            ?: ""
+
+        val mediaType = payload["media_type"]
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?: existing?.mediaType
+            ?: error("album event $cloudAlbumId has no media_type.")
+
+        val revision = payload["revision"]
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?.toLongOrNull()
+            ?: ((existing?.revision ?: 0L) + 1L)
+
+        val cloudTrackIds = payload["track_ids"]
+            ?.jsonArray
+            ?.map { it.jsonPrimitive.content }
+
+        // A partial album.update may omit track_ids. In that case,
+        // retain the existing ordered membership.
+        val localTrackIds = if (cloudTrackIds != null) {
+            cloudTrackIds.map { cloudTrackId ->
+                val track = dao.getTrackByCloudId(cloudTrackId)
+                    ?: error(
+                        "Album $cloudAlbumId references cloud track " +
+                                "$cloudTrackId, which is not registered locally yet."
+                    )
+
+                track.id
+            }
+        } else {
+            existing?.let { album ->
+                dao.getAlbumTracksOrdered(album.id).map { it.trackId }
+            } ?: emptyList()
+        }
+
+        val deviceId = existing?.deviceId
+            ?: dao.getAnyDeviceId()
+            ?: error(
+                "Cannot apply cloud album $cloudAlbumId: " +
+                        "the local device ID is not available."
+            )
+
+        val now = java.time.Instant.now().toString()
+
+        val album = AlbumEntity(
+            id = existing?.id ?: "cloud:$cloudAlbumId",
+            deviceId = deviceId,
+            name = name,
+            description = description,
+            mediaType = mediaType,
+            revision = revision,
+            createdBy = existing?.createdBy ?: "cloud",
+            deletedAt = null,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+            cloudAlbumId = cloudAlbumId
+        )
+
+        // Upsert is safe: the DAO implementation uses IGNORE + UPDATE,
+        // not REPLACE, so it does not cascade-delete membership rows.
+        dao.upsertAlbum(album)
+
+        // Reconcile the complete ordered membership snapshot.
+        // If this fails, the cloud cursor is not checkpointed and the
+        // same operation can safely be replayed.
+        dao.replaceAlbumOrder(album.id, localTrackIds)
+    }
+
+    private suspend fun applyIncomingAlbumDelete(
+        cloudAlbumId: String,
+        payload: JsonObject
+    ) {
+        val existing = dao.getAlbumByCloudId(cloudAlbumId)
+            ?: return
+
+        val deletedAt = payload["deleted_at"]
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?: java.time.Instant.now().toString()
+
+        val revision = payload["revision"]
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?.toLongOrNull()
+            ?: (existing.revision + 1L)
+
+        dao.upsertAlbum(
+            existing.copy(
+                revision = revision,
+                deletedAt = deletedAt,
+                updatedAt = deletedAt
+            )
+        )
+
+        // Deleting an album must never delete its tracks.
+        dao.clearAlbumTracks(existing.id)
+    }
+
     private suspend fun pullCloudOperations() {
         var cursor = dao.getSyncState()?.lastCommittedSyncSeq ?: 0L
 
@@ -145,6 +260,36 @@ class TabletSyncEngine(
                             ?: error("track.delete has no target_id.")
 
                         incomingLyricsCoordinator.onTrackDeleted(cloudTrackId)
+                    }
+
+                    operation.type == "album.create" -> {
+                        val cloudAlbumId = operation.targetId
+                            ?: error("album.create has no target_id.")
+
+                        applyIncomingAlbumSnapshot(
+                            cloudAlbumId = cloudAlbumId,
+                            payload = operation.payload
+                        )
+                    }
+
+                    operation.type == "album.update" -> {
+                        val cloudAlbumId = operation.targetId
+                            ?: error("album.update has no target_id.")
+
+                        applyIncomingAlbumSnapshot(
+                            cloudAlbumId = cloudAlbumId,
+                            payload = operation.payload
+                        )
+                    }
+
+                    operation.type == "album.delete" -> {
+                        val cloudAlbumId = operation.targetId
+                            ?: error("album.delete has no target_id.")
+
+                        applyIncomingAlbumDelete(
+                            cloudAlbumId = cloudAlbumId,
+                            payload = operation.payload
+                        )
                     }
 
                     operation.type == "transfer.ready" -> {

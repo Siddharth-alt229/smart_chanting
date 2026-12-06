@@ -80,12 +80,14 @@ async function writeWebSyncOp(
   targetId: string,
   payload: Record<string, unknown>,
   session: mongoose.ClientSession,
+  origin: "web" | "tab" = "web",
 ) {
   const opId = crypto.randomUUID();
+
   return recordSyncOperation({
     deviceId,
     actorUserId,
-    origin: "web",
+    origin,
     opId,
     type,
     targetId,

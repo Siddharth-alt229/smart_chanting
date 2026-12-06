@@ -252,6 +252,7 @@ class CloudMediaApiClient(
             .url("$baseUrl/devices/$encodedDeviceId/albums")
             .header("Authorization", "Bearer $accessToken")
             .header("Idempotency-Key", idempotencyKey)
+            .header("X-Sync-Origin", "tab")
             .post(body.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
@@ -273,6 +274,7 @@ class CloudMediaApiClient(
                 "$baseUrl/devices/$encodedDeviceId/albums/$encodedAlbumId"
             )
             .header("Authorization", "Bearer $accessToken")
+            .header("X-Sync-Origin", "tab")
             .patch(body.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
@@ -292,6 +294,7 @@ class CloudMediaApiClient(
                 "$baseUrl/devices/$encodedDeviceId/albums/$encodedAlbumId"
             )
             .header("Authorization", "Bearer $accessToken")
+            .header("X-Sync-Origin", "tab")
             .delete()
             .build()
 
