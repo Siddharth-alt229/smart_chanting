@@ -56,6 +56,9 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import com.smartchanting.tab.R
 import java.util.Locale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 private enum class SanctumTab {
     TRACKS,
@@ -116,6 +119,17 @@ fun SanctumScreen(
 
     var lyricsContent by remember {
         mutableStateOf<List<LanguageLyrics>>(emptyList())
+    }
+    var selectedLyricsLanguage by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var lyricsLanguageMenuExpanded by remember {
+        mutableStateOf(false)
+    }
+
+    var videoFullscreen by remember {
+        mutableStateOf(false)
     }
     var playbackNotice by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -227,28 +241,37 @@ fun SanctumScreen(
         }
     }
 
+    val selectedLyrics = lyricsContent.firstOrNull {
+        it.language == selectedLyricsLanguage
+    } ?: lyricsContent.firstOrNull()
+
     val activeLyricsScrollIndex = remember(
-        lyricsContent,
+        selectedLyrics,
         activeLyricsIndices
     ) {
-        var offset = 0
-        var targetIndex = -1
+        val language = selectedLyrics?.language ?: return@remember -1
+        val activeIndex = activeLyricsIndices[language] ?: -1
 
-        for (languageLyrics in lyricsContent) {
-            // Account for the language heading.
-            offset++
+        if (activeIndex >= 0) activeIndex + 1 else -1
+    }
 
-            val activeIndex =
-                activeLyricsIndices[languageLyrics.language] ?: -1
-
-            if (targetIndex == -1 && activeIndex >= 0) {
-                targetIndex = offset + activeIndex
+    LaunchedEffect(currentTrack?.id, lyricsContent) {
+        if (lyricsContent.none {
+                it.language == selectedLyricsLanguage
             }
-
-            offset += languageLyrics.lines.size
+        ) {
+            selectedLyricsLanguage = lyricsContent.firstOrNull()?.language
         }
+    }
 
-        targetIndex
+    LaunchedEffect(currentTrack?.id, selectedLyricsLanguage) {
+        lyricsListState.scrollToItem(0)
+    }
+
+    LaunchedEffect(activeLyricsScrollIndex) {
+        if (activeLyricsScrollIndex >= 0) {
+            lyricsListState.animateScrollToItem(activeLyricsScrollIndex)
+        }
     }
 
     LaunchedEffect(currentTrack?.id) {
@@ -579,6 +602,53 @@ fun SanctumScreen(
     BackHandler {
         onBack()
     }
+    BackHandler(enabled = videoFullscreen) {
+        videoFullscreen = false
+    }
+
+    if (videoFullscreen && showVideo) {
+        Dialog(
+            onDismissRequest = {
+                videoFullscreen = false
+            },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { viewContext ->
+                        PlayerView(viewContext).apply {
+                            useController = false
+                            player = controller
+                        }
+                    },
+                    update = {
+                        it.player = controller
+                    }
+                )
+
+                TextButton(
+                    onClick = {
+                        videoFullscreen = false
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        "Close",
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -643,19 +713,37 @@ fun SanctumScreen(
             )
         }
 
-        if (currentTrack?.mediaType == MediaType.VIDEO || externalMedia) {
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp),
-                factory = { viewContext ->
-                    PlayerView(viewContext).apply {
-                        useController = false
-                        player = controller
+        val showVideo = currentTrack?.mediaType == MediaType.VIDEO || externalMedia
+
+        if (showVideo && !videoFullscreen) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    factory = { viewContext ->
+                        PlayerView(viewContext).apply {
+                            useController = false
+                            player = controller
+                        }
+                    },
+                    update = { it.player = controller }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = { videoFullscreen = true }
+                    ) {
+                        Text("Fullscreen")
                     }
-                },
-                update = { it.player = controller }
-            )
+                }
+            }
         }
 
         // Playback controls.
@@ -1060,4 +1148,14 @@ private fun lyricFontFamily(languageTag: String): FontFamily {
 
         else -> FontFamily.Default
     }
+}
+
+private fun languageDisplayName(languageTag: String): String {
+    val locale = Locale.forLanguageTag(languageTag)
+
+    return locale.getDisplayName(Locale.ENGLISH)
+        .replaceFirstChar {
+            if (it.isLowerCase()) it.titlecase(Locale.ENGLISH)
+            else it.toString()
+        }
 }
