@@ -7,6 +7,7 @@ export type ErrorContext =
   | "logout"
   | "tablet_volume"
   | "tablet_playback"
+  | "album_playback"
   | "default";
 
 export class ApiError extends Error {
