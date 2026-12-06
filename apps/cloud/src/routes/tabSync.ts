@@ -953,7 +953,13 @@ export function createTabSyncRouter(
     const allParts = transfer.files.flatMap((file) =>
       [...file.parts]
         .sort((a, b) => a.n - b.n)
-        .map((part) => ({ file_name: file.name, ...part })),
+        .map((part) => ({
+          file_name: file.name,
+          n: part.n,
+          public_id: part.public_id,
+          size_bytes: part.size_bytes,
+          sha256: part.sha256,
+        })),
     );
 
     const page = allParts.slice(cursor, cursor + 20);

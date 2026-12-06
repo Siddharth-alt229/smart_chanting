@@ -622,7 +622,11 @@ export function createMediaRouter(config: AppConfig): Router {
       const trackIds = req.body?.track_ids ?? [];
 
       if (mediaType !== "audio" && mediaType !== "video") {
-        throw new AppError(400, "VALIDATION_FAILED", "media_type must be audio or video");
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "media_type must be audio or video",
+        );
       }
 
       if (
@@ -646,11 +650,83 @@ export function createMediaRouter(config: AppConfig): Router {
       const description = (req.body?.description ?? "").trim();
       const uniqueIds = [...new Set(trackIds as string[])];
 
+      // Optional for backward compatibility. New tablet clients must send
+      // their persisted outbox operation ID here.
+      const idempotencyKey = req.get("Idempotency-Key")?.trim() || null;
+
+      if (
+        idempotencyKey !== null &&
+        (
+          idempotencyKey.length < 8 ||
+          idempotencyKey.length > 128 ||
+          !/^[A-Za-z0-9._:-]+$/.test(idempotencyKey)
+        )
+      ) {
+        throw new AppError(
+          400,
+          "VALIDATION_FAILED",
+          "Invalid Idempotency-Key header",
+        );
+      }
+
+      // Include the actor and normalized request fields. Track order is
+      // preserved because album track ordering is meaningful.
+      const requestFingerprint = crypto
+        .createHash("sha256")
+        .update(JSON.stringify({
+          actor_user_id: actorUserId,
+          name,
+          description,
+          media_type: mediaType,
+          track_ids: uniqueIds,
+        }))
+        .digest("hex");
+
+      const toResponse = (album: any) => ({
+        id: String(album._id),
+        name: album.name,
+        description: album.description,
+        media_type: album.media_type,
+        track_ids: album.track_ids.map(String),
+        revision: album.revision,
+      });
+
+      const assertSameRequest = (album: any) => {
+        if (album.create_request_fingerprint !== requestFingerprint) {
+          throw new AppError(
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+            "This Idempotency-Key was already used with a different album request",
+          );
+        }
+      };
+
       const session = await mongoose.startSession();
-      let createdAlbum!: Awaited<ReturnType<typeof AlbumModel.create>>[number];
+
+      let responseBody: Record<string, unknown> | null = null;
+      let replayed = false;
 
       try {
         await session.withTransaction(async () => {
+          // Check inside the transaction as well as relying on the unique
+          // index. The index handles two simultaneous first-time requests.
+          if (idempotencyKey) {
+            const existing = await AlbumModel.findOne({
+              device_id: new Types.ObjectId(deviceId),
+              create_idempotency_key: idempotencyKey,
+            }).session(session).exec();
+
+            if (existing) {
+              assertSameRequest(existing);
+
+              responseBody =
+                existing.create_idempotency_response ?? toResponse(existing);
+
+              replayed = true;
+              return;
+            }
+          }
+
           const tracks = uniqueIds.length
             ? await TrackModel.find({
                 _id: { $in: uniqueIds },
@@ -668,19 +744,34 @@ export function createMediaRouter(config: AppConfig): Router {
             );
           }
 
+          const albumFields: Record<string, unknown> = {
+            device_id: new Types.ObjectId(deviceId),
+            name,
+            description,
+            media_type: mediaType,
+            track_ids: uniqueIds.map((id) => new Types.ObjectId(id)),
+            revision: 1,
+            created_by: new Types.ObjectId(actorUserId),
+            deleted_at: null,
+          };
+
+          if (idempotencyKey) {
+            albumFields.create_idempotency_key = idempotencyKey;
+            albumFields.create_request_fingerprint = requestFingerprint;
+          }
+
           const [album] = await AlbumModel.create(
-            [{
-              device_id: new Types.ObjectId(deviceId),
-              name,
-              description,
-              media_type: mediaType,
-              track_ids: uniqueIds.map((id) => new Types.ObjectId(id)),
-              revision: 1,
-              created_by: new Types.ObjectId(actorUserId),
-              deleted_at: null,
-            }],
+            [albumFields],
             { session },
           );
+
+          const originalResponse = toResponse(album);
+
+          if (idempotencyKey) {
+            // Persist the exact original response in the same transaction.
+            album.create_idempotency_response = originalResponse;
+            await album.save({ session });
+          }
 
           await writeWebSyncOp(
             deviceId,
@@ -697,20 +788,45 @@ export function createMediaRouter(config: AppConfig): Router {
             session,
           );
 
-          createdAlbum = album;
+          responseBody = originalResponse;
         });
+      } catch (error: any) {
+        // Two requests with the same new key can both pass the initial
+        // lookup. The unique index lets only one transaction commit.
+        // The loser retrieves the winner's committed response here.
+        if (idempotencyKey && error?.code === 11000) {
+          const existing = await AlbumModel.findOne({
+            device_id: new Types.ObjectId(deviceId),
+            create_idempotency_key: idempotencyKey,
+          }).exec();
+
+          if (!existing) {
+            throw error;
+          }
+
+          assertSameRequest(existing);
+
+          responseBody =
+            existing.create_idempotency_response ?? toResponse(existing);
+
+          replayed = true;
+        } else {
+          throw error;
+        }
       } finally {
         await session.endSession();
       }
 
-      res.status(201).json({
-        id: String(createdAlbum._id),
-        name: createdAlbum.name,
-        description: createdAlbum.description,
-        media_type: createdAlbum.media_type,
-        track_ids: createdAlbum.track_ids.map(String),
-        revision: createdAlbum.revision,
-      });
+      if (!responseBody) {
+        throw new AppError(
+          500,
+          "INTERNAL_ERROR",
+          "Album creation completed without a response",
+        );
+      }
+
+      // Replays deliberately return the original successful status and body.
+      res.status(201).json(responseBody);
     }),
   );
 

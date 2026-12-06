@@ -1,4 +1,3 @@
-
 import mongoose, { Schema, Types, type Document } from "mongoose";
 
 export type AlbumMediaType = "audio" | "video";
@@ -12,6 +11,9 @@ export interface AlbumDoc extends Document {
   revision: number;
   created_by: Types.ObjectId;
   deleted_at: Date | null;
+  create_idempotency_key?: string;
+  create_request_fingerprint?: string;
+  create_idempotency_response?: Record<string, unknown> | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -59,6 +61,20 @@ const AlbumSchema = new Schema<AlbumDoc>(
       type: Date,
       default: null,
     },
+    create_idempotency_key: {
+      type: String,
+      maxlength: 128,
+      default: undefined,
+    },
+    create_request_fingerprint: {
+      type: String,
+      maxlength: 64,
+      default: undefined,
+    },
+    create_idempotency_response: {
+      type: Schema.Types.Mixed,
+      default: null,
+    }
   },
   {
     timestamps: {
@@ -69,6 +85,16 @@ const AlbumSchema = new Schema<AlbumDoc>(
 );
 
 AlbumSchema.index({ device_id: 1, deleted_at: 1, name: 1 });
+
+AlbumSchema.index(
+  { device_id: 1, create_idempotency_key: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      create_idempotency_key: { $type: "string" },
+    },
+  },
+);
 
 export const AlbumModel =
   mongoose.models.Album ||
