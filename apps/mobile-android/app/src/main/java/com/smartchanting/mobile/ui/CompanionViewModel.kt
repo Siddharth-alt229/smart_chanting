@@ -39,15 +39,22 @@ class CompanionViewModel(context: Context) : Closeable {
 
     init {
         scope.launch {
+            var restoreError: String? = null
+
             val user = try {
                 repository.restoreSession()
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
+                restoreError = error.message
+                    ?: "Unable to restore your session."
                 null
             }
 
             _state.value = CompanionUiState(
                 restoring = false,
-                user = user
+                user = user,
+                error = restoreError
             )
         }
     }

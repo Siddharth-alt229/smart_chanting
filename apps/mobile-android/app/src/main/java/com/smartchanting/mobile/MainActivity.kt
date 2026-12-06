@@ -101,7 +101,7 @@ private fun AuthScreen(
         verticalArrangement = Arrangement.Center
     ) {
         Text(
-            text = "Smart Chanting",
+            text = "SmartChant",
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold
         )
@@ -261,7 +261,7 @@ private fun AuthScreen(
                         if (registerMode) {
                             "Already have an account? Sign in"
                         } else {
-                            "New to Smart Chanting? Create account"
+                            "New to SmartChant? Create account"
                         }
                     )
                 }
@@ -280,7 +280,7 @@ private fun DashboardScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Smart Chanting") },
+                title = { Text("SmartChant") },
                 actions = {
                     TextButton(
                         onClick = onLogout,

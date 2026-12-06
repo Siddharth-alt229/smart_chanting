@@ -50,18 +50,10 @@ class AuthRepository(
     }
 
     suspend fun restoreSession(): UserProfile? {
-        val refreshToken = sessionStore.readRefreshToken()
-            ?: return null
+        if (sessionStore.readRefreshToken() == null) return null
 
-        return try {
-            val token = refreshAccessToken(force = true)
-                ?: return null
-
-            api.get<UserProfile>("/me", token)
-        } catch (_: Exception) {
-            clearSession()
-            null
-        }
+        val token = refreshAccessToken(force = true) ?: return null
+        return api.get<UserProfile>("/me", token)
     }
 
     suspend fun getProfile(): UserProfile {
