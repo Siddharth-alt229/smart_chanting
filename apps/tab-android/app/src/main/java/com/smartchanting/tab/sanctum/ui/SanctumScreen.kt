@@ -37,6 +37,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Forward30
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import kotlinx.coroutines.delay
 
 private enum class SanctumTab {
     TRACKS,
@@ -83,6 +93,17 @@ fun SanctumScreen(
     var currentIsAlbum by remember { mutableStateOf(false) }
     var loopEnabled by remember { mutableStateOf(false) }
     var externalMedia by remember { mutableStateOf(false) }
+
+    // Album queue is maintained explicitly so autoplay can be disabled
+// without losing manual next/previous navigation.
+    var albumTrackIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var albumIndex by remember { mutableStateOf(0) }
+    var albumAutoplayEnabled by remember { mutableStateOf(true) }
+
+    var playbackState by remember { mutableIntStateOf(Player.STATE_IDLE) }
+    var currentPosition by remember { mutableStateOf(0L) }
+    var duration by remember { mutableStateOf(0L) }
+    var endedHandledForTrackId by remember { mutableStateOf<String?>(null) }
 
     var lyricsContent by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var playbackNotice by remember { mutableStateOf<String?>(null) }
@@ -148,10 +169,14 @@ fun SanctumScreen(
                 reason: Int
             ) {
                 currentTrackId = mediaItem?.mediaId?.takeIf { it.isNotBlank() }
+                currentPosition = 0L
+                endedHandledForTrackId = null
             }
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
+            override fun onPlaybackStateChanged(playbackStateValue: Int) {
+                playbackState = playbackStateValue
+
+                if (playbackStateValue == Player.STATE_ENDED) {
                     isPlaying = false
                 }
             }
@@ -244,10 +269,16 @@ fun SanctumScreen(
         currentIsAlbum = albumMode
         loopEnabled = loop
 
+        if (!albumMode) {
+            albumTrackIds = emptyList()
+            albumIndex = 0
+            albumAutoplayEnabled = false
+        }
+
         activeController.repeatMode = when {
-            !loop -> Player.REPEAT_MODE_OFF
-            albumMode -> Player.REPEAT_MODE_ALL
-            else -> Player.REPEAT_MODE_ONE
+            albumMode -> Player.REPEAT_MODE_OFF
+            loop -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
         }
 
         activeController.prepare()
@@ -262,7 +293,8 @@ fun SanctumScreen(
             val item = buildMediaItem(track)
 
             if (item == null) {
-                playbackNotice = "'${track.title}' is not locally available or failed verification."
+                playbackNotice =
+                    "'${track.title}' is not locally available or failed verification."
                 return@launch
             }
 
@@ -274,10 +306,58 @@ fun SanctumScreen(
         }
     }
 
+    suspend fun playAlbumIndex(index: Int) {
+        if (index !in albumTrackIds.indices) return
+
+        val trackId = albumTrackIds[index]
+        val track = tracks.firstOrNull { it.id == trackId }
+
+        if (track == null) {
+            playbackNotice = "The selected album track is no longer available."
+            return
+        }
+
+        val item = buildMediaItem(track)
+
+        if (item == null) {
+            playbackNotice = "'${track.title}' is not locally available."
+            return
+        }
+
+        val activeController = controller ?: return
+
+        albumIndex = index
+        endedHandledForTrackId = null
+
+        activeController.stop()
+        activeController.clearMediaItems()
+        activeController.setMediaItem(item)
+        activeController.repeatMode = Player.REPEAT_MODE_OFF
+        activeController.prepare()
+        activeController.play()
+
+        currentIsAlbum = true
+        externalMedia = false
+        playbackNotice = null
+    }
+
+    fun skipAlbumTrack(offset: Int) {
+        if (!currentIsAlbum || albumTrackIds.isEmpty()) return
+
+        val nextIndex = Math.floorMod(
+            albumIndex + offset,
+            albumTrackIds.size
+        )
+
+        scope.launch {
+            playAlbumIndex(nextIndex)
+        }
+    }
+
     fun playAlbum(album: Album) {
         scope.launch {
             val trackMap = tracks.associateBy { it.id }
-            val items = mutableListOf<MediaItem>()
+            val playableItems = mutableListOf<Pair<String, MediaItem>>()
             val unavailable = mutableListOf<String>()
 
             for (trackId in album.trackIds) {
@@ -293,26 +373,90 @@ fun SanctumScreen(
                 if (item == null) {
                     unavailable += track.title
                 } else {
-                    items += item
+                    playableItems += trackId to item
                 }
             }
 
-            if (items.isEmpty()) {
+            if (playableItems.isEmpty()) {
                 playbackNotice = "This album has no locally playable tracks."
                 return@launch
             }
 
-            startPlayback(
-                items = items,
-                albumMode = true,
-                loop = false
-            )
+            albumTrackIds = playableItems.map { it.first }
+            albumIndex = 0
+            albumAutoplayEnabled = true
+            loopEnabled = false
+
+            val activeController = controller ?: return@launch
+
+            activeController.stop()
+            activeController.clearMediaItems()
+            activeController.setMediaItem(playableItems.first().second)
+            activeController.repeatMode = Player.REPEAT_MODE_OFF
+            activeController.prepare()
+            activeController.play()
+
+            currentIsAlbum = true
+            externalMedia = false
 
             playbackNotice = if (unavailable.isNotEmpty()) {
                 "Skipped ${unavailable.size} unavailable track(s)."
             } else {
                 null
             }
+        }
+    }
+
+    LaunchedEffect(
+        playbackState,
+        currentIsAlbum,
+        albumAutoplayEnabled,
+        loopEnabled,
+        albumIndex,
+        albumTrackIds,
+        currentTrackId
+    ) {
+        if (
+            playbackState != Player.STATE_ENDED ||
+            !currentIsAlbum ||
+            !albumAutoplayEnabled ||
+            currentTrackId == null ||
+            endedHandledForTrackId == currentTrackId
+        ) {
+            return@LaunchedEffect
+        }
+
+        endedHandledForTrackId = currentTrackId
+
+        val nextIndex = albumIndex + 1
+
+        when {
+            nextIndex < albumTrackIds.size -> {
+                playAlbumIndex(nextIndex)
+            }
+
+            loopEnabled -> {
+                playAlbumIndex(0)
+            }
+
+            else -> {
+                // Album has finished and album looping is disabled.
+                // Leave the player at the end.
+            }
+        }
+    }
+
+    LaunchedEffect(controller, isPlaying) {
+        val activeController = controller ?: return@LaunchedEffect
+
+        while (true) {
+            currentPosition = activeController.currentPosition.coerceAtLeast(0L)
+
+            duration = activeController.duration
+                .takeIf { it > 0L }
+                ?: 0L
+
+            delay(500L)
         }
     }
 
@@ -337,7 +481,12 @@ fun SanctumScreen(
 
                 currentIsAlbum = false
                 loopEnabled = false
+                albumTrackIds = emptyList()
+                albumIndex = 0
+                albumAutoplayEnabled = false
                 currentTrackId = null
+                currentPosition = 0L
+                duration = 0L
                 externalMedia = true
                 playbackNotice = null
             }
@@ -439,25 +588,73 @@ fun SanctumScreen(
                     fontWeight = FontWeight.SemiBold
                 )
 
+// Seek bar
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Slider(
+                        value = currentPosition
+                            .toFloat()
+                            .coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
+                        onValueChange = {
+                            currentPosition = it.toLong()
+                        },
+                        onValueChangeFinished = {
+                            controller?.seekTo(currentPosition)
+                        },
+                        valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
+                        enabled = controller != null && duration > 0L
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            formatPlaybackTime(currentPosition),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+
+                        Text(
+                            formatPlaybackTime(duration),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+
+// Playback buttons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
-                        enabled = controller != null,
-                        onClick = {
-                            controller?.let {
-                                it.seekTo((it.currentPosition - 10_000L).coerceAtLeast(0L))
-                            }
-                        }
+                    IconButton(
+                        enabled = controller != null && currentIsAlbum &&
+                                albumTrackIds.isNotEmpty(),
+                        onClick = { skipAlbumTrack(-1) }
                     ) {
-                        Text("−10s")
+                        Icon(
+                            Icons.Filled.SkipPrevious,
+                            contentDescription = "Previous track"
+                        )
                     }
 
-                    Spacer(Modifier.width(10.dp))
+                    IconButton(
+                        enabled = controller != null,
+                        onClick = {
+                            controller?.seekTo(
+                                (controller!!.currentPosition - 10_000L).coerceAtLeast(0L)
+                            )
+                        }
+                    ) {
+                        Icon(
+                            Icons.Filled.Replay10,
+                            contentDescription = "Rewind 10 seconds"
+                        )
+                    }
 
-                    Button(
+                    IconButton(
                         enabled = controller != null,
                         onClick = {
                             controller?.let {
@@ -465,57 +662,100 @@ fun SanctumScreen(
                             }
                         }
                     ) {
-                        Text(if (isPlaying) "Pause" else "Play")
+                        Icon(
+                            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play"
+                        )
                     }
 
-                    Spacer(Modifier.width(10.dp))
-
-                    OutlinedButton(
+                    IconButton(
                         enabled = controller != null,
                         onClick = {
                             controller?.let {
-                                val duration = it.duration.takeIf { d -> d > 0L }
+                                val maxPosition = it.duration.takeIf { d -> d > 0L }
                                     ?: Long.MAX_VALUE
+
                                 it.seekTo(
-                                    (it.currentPosition + 30_000L).coerceAtMost(duration)
+                                    (it.currentPosition + 30_000L).coerceAtMost(maxPosition)
                                 )
                             }
                         }
                     ) {
-                        Text("+30s")
+                        Icon(
+                            Icons.Filled.Forward30,
+                            contentDescription = "Forward 30 seconds"
+                        )
+                    }
+
+                    IconButton(
+                        enabled = controller != null && currentIsAlbum &&
+                                albumTrackIds.isNotEmpty(),
+                        onClick = { skipAlbumTrack(1) }
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipNext,
+                            contentDescription = "Next track"
+                        )
                     }
                 }
 
+// Album autoplay and looping / track looping
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        if (currentIsAlbum) "Album autoplay: ON" else "Track playback",
+                        when {
+                            currentIsAlbum -> "Album playback"
+                            currentTrackId != null -> "Track playback"
+                            else -> "External playback"
+                        },
                         style = MaterialTheme.typography.bodySmall
                     )
 
-                    if (currentTrackId != null || currentIsAlbum) {
-                        FilterChip(
-                            selected = loopEnabled,
-                            onClick = {
-                                val next = !loopEnabled
-                                loopEnabled = next
-
-                                controller?.repeatMode = when {
-                                    !next -> Player.REPEAT_MODE_OFF
-                                    currentIsAlbum -> Player.REPEAT_MODE_ALL
-                                    else -> Player.REPEAT_MODE_ONE
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (currentIsAlbum) {
+                            FilterChip(
+                                selected = albumAutoplayEnabled,
+                                onClick = {
+                                    albumAutoplayEnabled = !albumAutoplayEnabled
+                                },
+                                label = {
+                                    Text(
+                                        if (albumAutoplayEnabled) "Autoplay ON"
+                                        else "Autoplay OFF"
+                                    )
                                 }
-                            },
-                            label = {
-                                Text(
-                                    if (currentIsAlbum) "Loop album"
-                                    else "Loop track"
-                                )
-                            }
-                        )
+                            )
+                        }
+
+                        if (currentTrackId != null || currentIsAlbum) {
+                            FilterChip(
+                                selected = loopEnabled,
+                                onClick = {
+                                    val next = !loopEnabled
+                                    loopEnabled = next
+
+                                    if (!currentIsAlbum) {
+                                        controller?.repeatMode = if (next) {
+                                            Player.REPEAT_MODE_ONE
+                                        } else {
+                                            Player.REPEAT_MODE_OFF
+                                        }
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        if (currentIsAlbum) "Loop album"
+                                        else "Loop track"
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -675,4 +915,12 @@ fun SanctumScreen(
             }
         }
     }
+}
+
+private fun formatPlaybackTime(milliseconds: Long): String {
+    val totalSeconds = (milliseconds / 1000L).coerceAtLeast(0L)
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+
+    return "%d:%02d".format(minutes, seconds)
 }
