@@ -155,3 +155,8 @@ data class RenameDeviceResponse(
     @SerialName("device_name") val deviceName: String,
     @SerialName("updated_at") val updatedAt: String
 )
+
+@Serializable
+data class DeleteDeviceRequest(
+    val password: String
+)

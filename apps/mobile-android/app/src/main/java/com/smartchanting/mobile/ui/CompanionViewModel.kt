@@ -4,6 +4,9 @@ package com.smartchanting.mobile.ui
 import android.content.Context
 import com.smartchanting.mobile.data.AuthRepository
 import com.smartchanting.mobile.data.RegisterRequest
+import com.smartchanting.mobile.data.SessionItem
+import com.smartchanting.mobile.data.LinkedDevice
+import com.smartchanting.mobile.data.DeviceDetail
 import com.smartchanting.mobile.data.SessionStore
 import com.smartchanting.mobile.data.UserProfile
 import kotlinx.coroutines.CancellationException
@@ -22,7 +25,12 @@ data class CompanionUiState(
     val busy: Boolean = false,
     val user: UserProfile? = null,
     val error: String? = null,
-    val message: String? = null
+    val message: String? = null,
+    val devices: List<LinkedDevice> = emptyList(),
+    val sessions: List<SessionItem> = emptyList(),
+    val selectedDevice: DeviceDetail? = null,
+    val loadingDevices: Boolean = false,
+    val loadingSessions: Boolean = false
 )
 
 class CompanionViewModel(context: Context) : Closeable {
@@ -56,80 +64,204 @@ class CompanionViewModel(context: Context) : Closeable {
                 user = user,
                 error = restoreError
             )
+
+            if (user != null) refreshOverview()
+        }
+    }
+
+    private fun launchAction(
+        action: suspend () -> Unit,
+        successMessage: String? = null
+    ) {
+        if (_state.value.busy) return
+
+        scope.launch {
+            _state.value = _state.value.copy(
+                busy = true,
+                error = null,
+                message = null
+            )
+
+            try {
+                action()
+                _state.value = _state.value.copy(
+                    busy = false,
+                    message = successMessage
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    error = error.message ?: "The request failed."
+                )
+            }
         }
     }
 
     fun login(identifier: String, password: String) {
-        if (_state.value.busy) return
-
-        scope.launch {
-            _state.value = _state.value.copy(
-                busy = true,
-                error = null,
-                message = null
+        launchAction({
+            val user = repository.login(identifier, password)
+            _state.value = CompanionUiState(
+                restoring = false,
+                user = user
             )
-
-            try {
-                val user = repository.login(identifier, password)
-                _state.value = CompanionUiState(
-                    restoring = false,
-                    user = user
-                )
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                _state.value = _state.value.copy(
-                    busy = false,
-                    error = error.message ?: "Unable to sign in."
-                )
-            }
-        }
+            refreshOverview()
+        })
     }
 
     fun register(request: RegisterRequest) {
-        if (_state.value.busy) return
+        launchAction(
+            action = {
+                repository.register(request)
+            },
+            successMessage = "Account created. You can now sign in."
+        )
+    }
 
+    fun logout() {
+        launchAction({
+            repository.logout()
+            _state.value = CompanionUiState(restoring = false)
+        })
+    }
+
+    fun refreshOverview() {
+        loadDevices()
+        loadSessions()
+        refreshProfile()
+    }
+
+    private fun refreshProfile() {
         scope.launch {
-            _state.value = _state.value.copy(
-                busy = true,
-                error = null,
-                message = null
-            )
-
             try {
-                val user = repository.register(request)
+                val user = repository.getProfile()
+                _state.value = _state.value.copy(user = user)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Keep the existing profile visible if a refresh fails.
+            }
+        }
+    }
+
+    fun loadDevices() {
+        scope.launch {
+            _state.value = _state.value.copy(loadingDevices = true)
+            try {
+                val devices = repository.loadDevices()
                 _state.value = _state.value.copy(
-                    busy = false,
-                    message = "Account @${user.username} created. You can now sign in."
+                    devices = devices,
+                    loadingDevices = false
                 )
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                if (error is CancellationException) throw error
                 _state.value = _state.value.copy(
-                    busy = false,
-                    error = error.message ?: "Registration failed."
+                    loadingDevices = false,
+                    error = error.message ?: "Unable to load devices."
                 )
             }
         }
     }
 
-    fun logout() {
-        if (_state.value.busy) return
-
+    fun loadSessions() {
         scope.launch {
-            _state.value = _state.value.copy(
-                busy = true,
-                error = null
-            )
-
+            _state.value = _state.value.copy(loadingSessions = true)
             try {
-                repository.logout()
+                val sessions = repository.loadSessions()
+                _state.value = _state.value.copy(
+                    sessions = sessions,
+                    loadingSessions = false
+                )
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                if (error is CancellationException) throw error
-            } finally {
-                _state.value = CompanionUiState(
-                    restoring = false
+                _state.value = _state.value.copy(
+                    loadingSessions = false,
+                    error = error.message ?: "Unable to load sessions."
                 )
             }
         }
+    }
+
+    fun loadDevice(deviceId: String) {
+        scope.launch {
+            _state.value = _state.value.copy(
+                busy = true,
+                error = null,
+                selectedDevice = null
+            )
+            try {
+                val device = repository.loadDevice(deviceId)
+                _state.value = _state.value.copy(
+                    busy = false,
+                    selectedDevice = device
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    error = error.message ?: "Unable to load device."
+                )
+            }
+        }
+    }
+
+    fun updateProfile(
+        firstName: String,
+        lastName: String,
+        email: String
+    ) {
+        launchAction({
+            val user = repository.updateProfile(firstName, lastName, email)
+            _state.value = _state.value.copy(user = user)
+        }, "Profile updated.")
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String) {
+        launchAction({
+            repository.changePassword(currentPassword, newPassword)
+            loadSessions()
+        }, "Password changed. Other sessions have been revoked.")
+    }
+
+    fun revokeSession(sessionId: String) {
+        launchAction({
+            repository.revokeSession(sessionId)
+            val sessions = repository.loadSessions()
+            _state.value = _state.value.copy(sessions = sessions)
+        }, "Session revoked.")
+    }
+
+    fun renameDevice(deviceId: String, name: String) {
+        launchAction({
+            repository.renameDevice(deviceId, name)
+            val detail = repository.loadDevice(deviceId)
+            val devices = repository.loadDevices()
+            _state.value = _state.value.copy(
+                selectedDevice = detail,
+                devices = devices
+            )
+        }, "Device renamed.")
+    }
+
+    fun deleteDevice(deviceId: String, password: String) {
+        launchAction({
+            repository.deleteDevice(deviceId, password)
+            _state.value = _state.value.copy(
+                selectedDevice = null,
+                devices = repository.loadDevices()
+            )
+        }, "Device deleted.")
+    }
+
+    fun deleteAccount(password: String) {
+        launchAction({
+            repository.deleteAccount(password)
+            _state.value = CompanionUiState(restoring = false)
+        })
     }
 
     fun clearMessages() {

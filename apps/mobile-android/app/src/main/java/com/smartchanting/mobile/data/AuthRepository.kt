@@ -219,6 +219,15 @@ class AuthRepository(
         clearSession()
     }
 
+    suspend fun deleteDevice(deviceId: String, password: String) {
+        val token = requireAccessToken()
+        api.delete<kotlinx.serialization.json.JsonObject>(
+            "/devices/$deviceId",
+            api.json.encodeToJsonElement(DeleteDeviceRequest(password)),
+            token
+        )
+    }
+
 
     companion object {
         fun create(sessionStore: SessionStore): AuthRepository {
