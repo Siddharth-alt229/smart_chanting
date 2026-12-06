@@ -471,8 +471,17 @@ class CompanionViewModel(context: Context) : Closeable {
     fun changeMemberRole(deviceId: String, userId: String, role: String) {
         launchAction({
             repository.changeMemberRole(deviceId, userId, role)
+
+            val members = repository.loadDeviceMembers(deviceId).members
+            val invites = if (_state.value.selectedDevice?.role == "regular") {
+                emptyList()
+            } else {
+                repository.loadDeviceInvites(deviceId)
+            }
+
             _state.value = _state.value.copy(
-                deviceMembers = repository.loadDeviceMembers(deviceId).members
+                deviceMembers = members,
+                deviceInvites = invites
             )
         }, "Member role updated.")
     }
@@ -480,8 +489,17 @@ class CompanionViewModel(context: Context) : Closeable {
     fun removeMember(deviceId: String, userId: String) {
         launchAction({
             repository.removeMember(deviceId, userId)
+
+            val members = repository.loadDeviceMembers(deviceId).members
+            val invites = if (_state.value.selectedDevice?.role == "regular") {
+                emptyList()
+            } else {
+                repository.loadDeviceInvites(deviceId)
+            }
+
             _state.value = _state.value.copy(
-                deviceMembers = repository.loadDeviceMembers(deviceId).members
+                deviceMembers = members,
+                deviceInvites = invites
             )
         }, "Member removed.")
     }
