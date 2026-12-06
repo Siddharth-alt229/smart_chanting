@@ -183,3 +183,45 @@ data class TransferAckResponse(
     val transferId: String,
     val status: String
 )
+
+@Serializable
+data class CloudAlbumCreateRequest(
+    val name: String,
+    val description: String,
+
+    @SerialName("media_type")
+    val mediaType: String,
+
+    @SerialName("track_ids")
+    val trackIds: List<String>
+)
+
+@Serializable
+data class CloudAlbumUpdateRequest(
+    val name: String,
+    val description: String,
+
+    @SerialName("track_ids")
+    val trackIds: List<String>
+)
+
+@Serializable
+data class CloudAlbumResponse(
+    val id: String,
+    val name: String,
+    val description: String,
+
+    @SerialName("media_type")
+    val mediaType: String,
+
+    @SerialName("track_ids")
+    val trackIds: List<String>,
+
+    val revision: Long
+)
+
+@Serializable
+data class CloudAlbumDeleteResponse(
+    val id: String,
+    val deleted: Boolean
+)

@@ -239,6 +239,65 @@ class CloudMediaApiClient(
         return executeJson(request)
     }
 
+    suspend fun createAlbum(
+        deviceId: String,
+        requestBody: CloudAlbumCreateRequest,
+        idempotencyKey: String,
+        accessToken: String
+    ): CloudAlbumResponse {
+        val body = json.encodeToString(requestBody)
+        val encodedDeviceId = Uri.encode(deviceId)
+
+        val request = Request.Builder()
+            .url("$baseUrl/devices/$encodedDeviceId/albums")
+            .header("Authorization", "Bearer $accessToken")
+            .header("Idempotency-Key", idempotencyKey)
+            .post(body.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        return executeJson(request)
+    }
+
+    suspend fun updateAlbum(
+        deviceId: String,
+        cloudAlbumId: String,
+        requestBody: CloudAlbumUpdateRequest,
+        accessToken: String
+    ): CloudAlbumResponse {
+        val body = json.encodeToString(requestBody)
+        val encodedDeviceId = Uri.encode(deviceId)
+        val encodedAlbumId = Uri.encode(cloudAlbumId)
+
+        val request = Request.Builder()
+            .url(
+                "$baseUrl/devices/$encodedDeviceId/albums/$encodedAlbumId"
+            )
+            .header("Authorization", "Bearer $accessToken")
+            .patch(body.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        return executeJson(request)
+    }
+
+    suspend fun deleteAlbum(
+        deviceId: String,
+        cloudAlbumId: String,
+        accessToken: String
+    ): CloudAlbumDeleteResponse {
+        val encodedDeviceId = Uri.encode(deviceId)
+        val encodedAlbumId = Uri.encode(cloudAlbumId)
+
+        val request = Request.Builder()
+            .url(
+                "$baseUrl/devices/$encodedDeviceId/albums/$encodedAlbumId"
+            )
+            .header("Authorization", "Bearer $accessToken")
+            .delete()
+            .build()
+
+        return executeJson(request)
+    }
+
     suspend fun pullOperations(
         since: Long,
         accessToken: String

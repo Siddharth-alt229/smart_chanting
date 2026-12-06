@@ -78,7 +78,8 @@ data class AlbumEntity(
     @ColumnInfo(name = "created_by") val createdBy: String,
     @ColumnInfo(name = "deleted_at") val deletedAt: String?,
     @ColumnInfo(name = "created_at") val createdAt: String,
-    @ColumnInfo(name = "updated_at") val updatedAt: String
+    @ColumnInfo(name = "updated_at") val updatedAt: String,
+    @ColumnInfo(name = "cloud_album_id") val cloudAlbumId: String? = null
 )
 
 @Entity(
@@ -367,6 +368,19 @@ interface MediaDao {
 
     @Query(
         """
+        UPDATE sync_operations
+        SET payload_json = :payloadJson
+        WHERE op_id = :opId
+          AND status = 'PENDING'
+        """
+    )
+    suspend fun updatePendingSyncOperationPayload(
+        opId: String,
+        payloadJson: String
+    ): Int
+
+    @Query(
+        """
     UPDATE lyrics_transfer_jobs
     SET op_id = :newOpId,
         desired_lyrics_json = :desiredLyricsJson,
@@ -625,6 +639,19 @@ interface MediaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAlbum(album: AlbumEntity)
+
+    @Query(
+        """
+        UPDATE albums
+        SET cloud_album_id = :cloudAlbumId
+        WHERE _id = :albumId
+          AND (cloud_album_id IS NULL OR cloud_album_id = :cloudAlbumId)
+        """
+    )
+    suspend fun setAlbumCloudId(
+        albumId: String,
+        cloudAlbumId: String
+    ): Int
 
     @Query("SELECT * FROM album_tracks WHERE album_id = :albumId ORDER BY position ASC")
     suspend fun getAlbumTracksOrdered(albumId: String): List<AlbumTrackEntity>
@@ -1014,7 +1041,7 @@ data class IncomingLyricsBaselineRow(
         IncomingLyricsTransferEntity::class,
         IncomingLyricsTransferMetadataEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class MediaDatabase : RoomDatabase() {
@@ -1210,6 +1237,16 @@ abstract class MediaDatabase : RoomDatabase() {
             ALTER TABLE lyrics_transfer_jobs
             ADD COLUMN rebuild_attempts INTEGER NOT NULL DEFAULT 0
             """.trimIndent()
+                    )
+                }
+            },
+            object : Migration(7, 8) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+                        ALTER TABLE albums
+                        ADD COLUMN cloud_album_id TEXT
+                        """.trimIndent()
                     )
                 }
             }

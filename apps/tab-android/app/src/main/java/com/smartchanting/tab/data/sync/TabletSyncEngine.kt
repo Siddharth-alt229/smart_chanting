@@ -22,6 +22,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 data class SyncRunResult(
     val pushedOperations: Int,
@@ -268,13 +270,49 @@ class TabletSyncEngine(
                         break
                     }
 
-                    val mapped = pending.mapNotNull { local ->
+                    val albumOperations = pending.filter {
+                        it.opType == "ALBUM_CREATE" ||
+                                it.opType == "ALBUM_UPSERT" ||
+                                it.opType == "ALBUM_DELETE"
+                    }
+
+                    val blockedAlbums = mutableSetOf<String>()
+                    var deferredAlbums = 0
+
+                    // Preserve operation order for each album. For example,
+                    // do not process a delete while its create is deferred.
+                    for (operation in albumOperations) {
+                        if (operation.entityId in blockedAlbums) continue
+
+                        val completed = syncAlbumOperation(operation)
+
+                        if (completed) {
+                            pushedCount++
+                        } else {
+                            deferredAlbums++
+                            blockedAlbums += operation.entityId
+                        }
+                    }
+
+                    // Album operations are handled through REST, not /tab/sync.
+                    val remaining = outbox.pendingOperations()
+
+                    val nonAlbumPending = remaining.filterNot {
+                        it.opType == "ALBUM_CREATE" ||
+                                it.opType == "ALBUM_UPSERT" ||
+                                it.opType == "ALBUM_DELETE"
+                    }
+
+                    val mapped = nonAlbumPending.mapNotNull { local ->
                         toWireOperation(local)?.let { wire ->
                             local to wire
                         }
                     }
 
-                    deferredCount = pending.size - mapped.size
+                    deferredCount =
+                        deferredAlbums + nonAlbumPending.size - mapped.size
+
+                    if (mapped.isEmpty()) break
 
                     if (mapped.isEmpty()) break
 
@@ -342,6 +380,163 @@ class TabletSyncEngine(
                 )
             }
         }
+
+    private suspend fun syncAlbumOperation(
+        local: SyncOperationEntity
+    ): Boolean {
+        val album = dao.getAlbumById(local.entityId)
+            ?: error("Album ${local.entityId} no longer exists.")
+
+        when (local.opType) {
+            "ALBUM_CREATE",
+            "ALBUM_UPSERT" -> {
+                val root = json.parseToJsonElement(
+                    local.payloadJson
+                ).jsonObject
+
+                val name = root["name"]
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+                    ?: album.name
+
+                val description = root["description"]
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+                    ?: album.description
+
+                val mediaType = root["media_type"]
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+                    ?: root["mediaType"]
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                    ?: album.mediaType
+
+                val payloadTrackIds =
+                    root["track_ids"]?.jsonArray?.map {
+                        it.jsonPrimitive.content
+                    }
+                        ?: root["trackIds"]?.jsonArray?.map {
+                            it.jsonPrimitive.content
+                        }
+
+                val localTrackIds = payloadTrackIds
+                    ?: dao.getAlbumTracksOrdered(album.id)
+                        .map { it.trackId }
+
+                // Freeze the exact request snapshot before making a
+                // network request. This is essential for safe retries.
+                val frozenPayload = buildJsonObject {
+                    put("name", name)
+                    put("description", description)
+                    put("media_type", mediaType)
+                    put("track_ids", buildJsonArray {
+                        localTrackIds.forEach {
+                            add(JsonPrimitive(it))
+                        }
+                    })
+                }
+
+                val updatedPayload = dao.updatePendingSyncOperationPayload(
+                    opId = local.opId,
+                    payloadJson = json.encodeToString(frozenPayload)
+                )
+
+                check(updatedPayload == 1) {
+                    "Could not persist album operation snapshot ${local.opId}."
+                }
+
+                // Convert local track IDs to their registered cloud IDs.
+                val cloudTrackIds = mutableListOf<String>()
+
+                for (localTrackId in localTrackIds) {
+                    val track = dao.getTrackById(localTrackId)
+                        ?: error("Album references missing local track $localTrackId.")
+
+                    val cloudTrackId = track.cloudTrackId
+                        ?: return false
+
+                    cloudTrackIds += cloudTrackId
+                }
+
+                val createRequest = CloudAlbumCreateRequest(
+                    name = name,
+                    description = description,
+                    mediaType = mediaType,
+                    trackIds = cloudTrackIds
+                )
+
+                val updateRequest = CloudAlbumUpdateRequest(
+                    name = name,
+                    description = description,
+                    trackIds = cloudTrackIds
+                )
+
+                if (
+                    local.opType == "ALBUM_CREATE" ||
+                    album.cloudAlbumId == null
+                ) {
+                    // Always POST for ALBUM_CREATE, even if the cloud ID
+                    // was persisted before the previous attempt crashed.
+                    // The backend returns the original album for this key.
+                    val response = withAlbumAuthRetry { token ->
+                        api.createAlbum(
+                            deviceId = album.deviceId,
+                            requestBody = createRequest,
+                            idempotencyKey = local.opId,
+                            accessToken = token
+                        )
+                    }
+
+                    val saved = dao.setAlbumCloudId(
+                        albumId = album.id,
+                        cloudAlbumId = response.id
+                    )
+
+                    check(saved == 1) {
+                        "Could not persist cloud album ID ${response.id}."
+                    }
+                } else {
+                    withAlbumAuthRetry { token ->
+                        api.updateAlbum(
+                            deviceId = album.deviceId,
+                            cloudAlbumId = album.cloudAlbumId,
+                            requestBody = updateRequest,
+                            accessToken = token
+                        )
+                    }
+                }
+
+                outbox.confirmOperation(local.opId)
+                return true
+            }
+
+            "ALBUM_DELETE" -> {
+                val cloudAlbumId = album.cloudAlbumId
+
+                if (cloudAlbumId != null) {
+                    try {
+                        withAlbumAuthRetry { token ->
+                            api.deleteAlbum(
+                                deviceId = album.deviceId,
+                                cloudAlbumId = cloudAlbumId,
+                                accessToken = token
+                            )
+                        }
+                    } catch (error: CloudApiException) {
+                        // A previous DELETE may have succeeded while its
+                        // response was lost. 404 means desired state reached.
+                        if (error.statusCode != 404) throw error
+                    }
+                }
+
+                outbox.confirmOperation(local.opId)
+                return true
+            }
+
+            else -> return false
+        }
+    }
 
     private suspend fun toWireOperation(
         local: SyncOperationEntity
@@ -425,6 +620,7 @@ class TabletSyncEngine(
 
             // These are not supported by the tablet sync-push contract
             // currently documented in docs/openapi.yaml.
+            "ALBUM_CREATE",
             "ALBUM_UPSERT",
             "ALBUM_DELETE",
             "LYRICS_UPSERT" -> null
@@ -518,6 +714,21 @@ class TabletSyncEngine(
 
             val refreshedToken = obtainAccessToken(force = true)
             api.pushOperations(operations, refreshedToken)
+        }
+    }
+
+    private suspend fun <T> withAlbumAuthRetry(
+        block: suspend (String) -> T
+    ): T {
+        val token = obtainAccessToken(force = false)
+
+        return try {
+            block(token)
+        } catch (error: CloudApiException) {
+            if (error.statusCode != 401) throw error
+
+            val refreshedToken = obtainAccessToken(force = true)
+            block(refreshedToken)
         }
     }
 

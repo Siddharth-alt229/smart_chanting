@@ -33,6 +33,10 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Locale
 import java.io.InputStream
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.put
 
 data class StagedSource(
     val displayName: String,
@@ -203,6 +207,18 @@ class MediaLibraryRepository(
 ) : MediaLibrary {
 
     private val json = Json { prettyPrint = true }
+    private fun albumSnapshotPayload(
+        album: AlbumEntity,
+        trackIds: List<String>
+    ) = buildJsonObject {
+        put("name", album.name)
+        put("description", album.description)
+        put("media_type", album.mediaType)
+
+        put("track_ids", buildJsonArray {
+            trackIds.forEach { add(JsonPrimitive(it)) }
+        })
+    }
 
     override suspend fun renameTrack(
         trackId: String,
@@ -658,14 +674,13 @@ class MediaLibraryRepository(
         dao.replaceAlbumOrder(albumId, distinctTrackIds)
 
         syncOutbox.enqueueOperation(
-            opType = "ALBUM_UPSERT",
+            opType = "ALBUM_CREATE",
             entityType = "album",
             entityId = albumId,
             payloadJson = json.encodeToString(
-                mapOf(
-                    "albumId" to albumId,
-                    "mediaType" to mediaType.wireValue,
-                    "name" to cleanName
+                albumSnapshotPayload(
+                    album = albumEntity,
+                    trackIds = distinctTrackIds
                 )
             )
         )
@@ -696,7 +711,13 @@ class MediaLibraryRepository(
             opType = "ALBUM_UPSERT",
             entityType = "album",
             entityId = albumId,
-            payloadJson = json.encodeToString(mapOf("albumId" to albumId, "name" to cleanName))
+            payloadJson = json.encodeToString(
+                albumSnapshotPayload(
+                    album = updated,
+                    trackIds = dao.getAlbumTracksOrdered(albumId)
+                        .map { it.trackId }
+                )
+            )
         )
         Result.success(mapAlbum(updated))
     }
@@ -729,6 +750,19 @@ class MediaLibraryRepository(
             updatedAt = formatIsoUtcNow()
         )
         dao.upsertAlbum(updated)
+
+        syncOutbox.enqueueOperation(
+            opType = "ALBUM_UPSERT",
+            entityType = "album",
+            entityId = albumId,
+            payloadJson = json.encodeToString(
+                albumSnapshotPayload(
+                    album = updated,
+                    trackIds = distinctIds
+                )
+            )
+        )
+
         Result.success(mapAlbum(updated))
     }
 
