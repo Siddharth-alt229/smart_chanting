@@ -47,20 +47,6 @@ interface StoredTabStatus extends TabStatusMessage {
   receivedAt: string;
 }
 
-interface TabStatusMessage {
-  kind: "status";
-  player: "none" | "external" | "sanctum";
-  playback: SanctumPlaybackStatus | null;
-  volume: number;
-  volumeStep: number;
-  volumeSteps: number;
-  reportedAt: string;
-}
-
-interface StoredTabStatus extends TabStatusMessage {
-  receivedAt: string;
-}
-
 interface TabAckMessage {
   kind: "ack";
   commandId: string;

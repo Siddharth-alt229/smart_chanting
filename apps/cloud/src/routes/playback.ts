@@ -52,7 +52,10 @@ export function createPlaybackRouter(
         res.json({
           online: false,
           locked: true,
+          player: "none",
+          playback: null,
           volume: null,
+          volumeStep: null,
           volumeSteps: null,
           reportedAt: null,
         });
@@ -68,7 +71,10 @@ export function createPlaybackRouter(
       res.json({
         online: status.online,
         locked: false,
+        player: status.player,
+        playback: status.playback,
         volume: status.volume,
+        volumeStep: status.volumeStep,
         volumeSteps: status.volumeSteps,
         reportedAt: status.reportedAt,
       });
@@ -213,9 +219,7 @@ export function createPlaybackRouter(
         sessionId: String(tabSession._id),
         commandId,
         type,
-        args: type === "setVolume"
-          ? { level: args.level }
-          : { delta: args.delta },
+        args,
       });
 
       const payload = await result.json().catch(() => ({
