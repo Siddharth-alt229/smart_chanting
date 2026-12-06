@@ -55,6 +55,7 @@ class TabConnectionService : Service() {
         val controller = VolumeController(AndroidMusicVolumeBackend(this))
         val router = CommandRouter(controller)
         val socket = HubSocket(
+            context = applicationContext,
             scope = serviceScope,
             authRepository = app.authRepository,
             volumeController = controller,

@@ -24,8 +24,11 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
+import android.content.Context
+import com.smartchanting.tab.sanctum.playback.SanctumPlaybackRegistry
 
 class HubSocket(
+    rivate val context: Context,
     private val scope: CoroutineScope,
     private val authRepository: AuthRepository,
     private val volumeController: VolumeController,
@@ -66,6 +69,7 @@ class HubSocket(
     private var connectionLoopJob: Job? = null
     private var heartbeatJob: Job? = null
     private var volumeObserverJob: Job? = null
+    private var statusJob: Job? = null
     private var backoffAttempt: Int = 0
 
     fun start() {
@@ -80,7 +84,7 @@ class HubSocket(
                 volumeObserverJob = launch {
                     volumeController.volumeChanges.collect { snapshot ->
                         if (started && activeWebSocket != null && helloSentForCurrentSocket) {
-                            sendStatusIfStepChanged(snapshot)
+                            activeWebSocket?.let { sendStatus(it, snapshot) }
                         }
                     }
                 }
@@ -269,6 +273,7 @@ class HubSocket(
 
                 scope.launch {
                     sendHelloThenInitialStatus(webSocket)
+                    startStatusLoop(webSocket)
                     startHeartbeatLoop(webSocket)
                 }
             }
@@ -295,6 +300,8 @@ class HubSocket(
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 heartbeatJob?.cancel()
                 heartbeatJob = null
+                statusJob?.cancel()
+                statusJob = null
                 helloSentForCurrentSocket = false
                 if (activeWebSocket === webSocket) {
                     activeWebSocket = null
@@ -307,6 +314,8 @@ class HubSocket(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 heartbeatJob?.cancel()
                 heartbeatJob = null
+                statusJob?.cancel()
+                statusJob = null
                 helloSentForCurrentSocket = false
                 if (activeWebSocket === webSocket) {
                     activeWebSocket = null
@@ -370,21 +379,83 @@ class HubSocket(
         sendJson(webSocket, json.encodeToString(status))
     }
 
-    private suspend fun sendStatusIfStepChanged(snapshot: VolumeSnapshot) {
-        val ws = activeWebSocket ?: return
-        if (!helloSentForCurrentSocket) return
-        if (lastReportedStep == snapshot.volumeStep) return
 
-        lastReportedStep = snapshot.volumeStep
+    private suspend fun sendHelloThenInitialStatus(webSocket: WebSocket) {
+        val hello = HubHelloMessage(
+            kind = "hello",
+            protocol = 1,
+            appVersion = appVersion
+        )
+
+        val helloOk = sendJson(webSocket, json.encodeToString(hello))
+        if (!helloOk) return
+
+        helloSentForCurrentSocket = true
+        sendStatus(webSocket)
+    }
+
+    private suspend fun sendStatus(
+        webSocket: WebSocket,
+        snapshot: VolumeSnapshot = volumeController.readSnapshot()
+    ) {
+        if (!helloSentForCurrentSocket || activeWebSocket !== webSocket) return
+
+        val sanctum = SanctumPlaybackRegistry.snapshot()
+        val externalPlaying =
+            ExternalMediaSessionMonitor.isExternalPlaybackActive(context)
+
+        val player = when {
+            externalPlaying -> "external"
+            sanctum != null -> "sanctum"
+            else -> "none"
+        }
+
+        val playback = if (player == "sanctum" && sanctum != null) {
+            HubPlaybackStatusMessage(
+                state = sanctum.state,
+                trackId = sanctum.trackId,
+                trackTitle = sanctum.trackTitle,
+                isAlbum = sanctum.isAlbum,
+                albumId = sanctum.albumId,
+                albumName = sanctum.albumName,
+                loop = sanctum.loop,
+                autoplay = sanctum.autoplay,
+                positionMs = sanctum.positionMs,
+                durationMs = sanctum.durationMs
+            )
+        } else {
+            null
+        }
+
         val status = HubStatusMessage(
             kind = "status",
+            player = player,
+            playback = playback,
             volume = snapshot.volume,
             volumeStep = snapshot.volumeStep,
             volumeSteps = snapshot.volumeSteps,
             reportedAt = formatIsoUtcNow()
         )
-        sendJson(ws, json.encodeToString(status))
+
+        sendJson(webSocket, json.encodeToString(status))
     }
+
+    private fun startStatusLoop(webSocket: WebSocket) {
+        statusJob?.cancel()
+
+        statusJob = scope.launch {
+            while (
+                started &&
+                isActive &&
+                activeWebSocket === webSocket &&
+                helloSentForCurrentSocket
+            ) {
+                delay(1_000L)
+                sendStatus(webSocket)
+            }
+        }
+    }
+
 
     private fun startHeartbeatLoop(webSocket: WebSocket) {
         heartbeatJob?.cancel()
@@ -461,6 +532,8 @@ class HubSocket(
         val ws = activeWebSocket
         helloSentForCurrentSocket = false
         activeWebSocket = null
+        statusJob?.cancel()
+        statusJob = null
         ws?.close(1000, reason)
     }
 

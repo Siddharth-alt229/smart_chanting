@@ -3,6 +3,7 @@ package com.smartchanting.tab.sanctum.playback
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.smartchanting.tab.sanctum.playback.SanctumPlaybackRegistry
 
 class SanctumPlaybackService : MediaSessionService() {
 
@@ -16,6 +17,7 @@ class SanctumPlaybackService : MediaSessionService() {
             .build()
 
         player = exoPlayer
+        SanctumPlaybackRegistry.attachPlayer(exoPlayer)
 
         mediaSession = MediaSession.Builder(this, exoPlayer)
             .build()
@@ -28,6 +30,8 @@ class SanctumPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         mediaSession?.release()
         mediaSession = null
+
+        SanctumPlaybackRegistry.clear()
 
         player?.release()
         player = null

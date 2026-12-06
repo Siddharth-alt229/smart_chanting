@@ -60,10 +60,40 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.background
+import com.smartchanting.tab.sanctum.playback.SanctumPlaybackRegistry
+import android.content.Intent
+import android.provider.Settings
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.smartchanting.tab.remote.ExternalMediaSessionMonitor
 
 private enum class SanctumTab {
     TRACKS,
     ALBUMS
+}
+
+val lifecycleOwner = LocalLifecycleOwner.current
+
+var notificationAccessGranted by remember {
+    mutableStateOf(
+        ExternalMediaSessionMonitor.hasNotificationAccess(context)
+    )
+}
+
+DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_RESUME) {
+            notificationAccessGranted =
+                ExternalMediaSessionMonitor.hasNotificationAccess(context)
+        }
+    }
+
+    lifecycleOwner.lifecycle.addObserver(observer)
+
+    onDispose {
+        lifecycleOwner.lifecycle.removeObserver(observer)
+    }
 }
 
 @Composable
@@ -104,6 +134,8 @@ fun SanctumScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var currentTrackId by remember { mutableStateOf<String?>(null) }
     var currentIsAlbum by remember { mutableStateOf(false) }
+    var currentAlbumId by remember { mutableStateOf<String?>(null) }
+    var currentAlbumName by remember { mutableStateOf<String?>(null) }
     var loopEnabled by remember { mutableStateOf(false) }
     var externalMedia by remember { mutableStateOf(false) }
     var externalMediaIsVideo by remember {
@@ -370,6 +402,8 @@ fun SanctumScreen(
         loopEnabled = loop
 
         if (!albumMode) {
+            currentAlbumId = null
+            currentAlbumName = null
             albumTrackIds = emptyList()
             albumIndex = 0
             albumAutoplayEnabled = false
@@ -484,6 +518,8 @@ fun SanctumScreen(
             }
 
             albumTrackIds = playableItems.map { it.first }
+            currentAlbumId = album.id
+            currentAlbumName = album.name
             albumIndex = 0
             albumAutoplayEnabled = true
             loopEnabled = false
@@ -561,6 +597,35 @@ fun SanctumScreen(
         }
     }
 
+    LaunchedEffect(
+        controller,
+        currentTrackId,
+        currentIsAlbum,
+        currentAlbumId,
+        currentAlbumName,
+        loopEnabled,
+        albumAutoplayEnabled,
+        tracks
+    ) {
+        val activeController = controller ?: return@LaunchedEffect
+        val item = activeController.currentMediaItem
+            ?: return@LaunchedEffect
+
+        val track = tracks.firstOrNull { it.id == currentTrackId }
+
+        SanctumPlaybackRegistry.updateMetadata(
+            trackId = currentTrackId,
+            trackTitle = track?.title
+                ?: item.mediaMetadata.title?.toString()
+                ?: "External file",
+            isAlbum = currentIsAlbum,
+            albumId = currentAlbumId,
+            albumName = currentAlbumName,
+            loop = loopEnabled,
+            autoplay = currentIsAlbum && albumAutoplayEnabled
+        )
+    }
+
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -584,6 +649,8 @@ fun SanctumScreen(
                 activeController.play()
 
                 currentIsAlbum = false
+                currentAlbumId = null
+                currentAlbumName = null
                 loopEnabled = false
                 albumTrackIds = emptyList()
                 albumIndex = 0
