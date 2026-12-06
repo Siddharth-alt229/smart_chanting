@@ -27,6 +27,11 @@ sealed interface LauncherTileSpec {
         override val title: String = "File Manager"
     }
 
+    data object Sanctum : LauncherTileSpec {
+        override val id: String = "sanctum"
+        override val title: String = "Sanctum"
+    }
+
     data object SystemSettings : LauncherTileSpec {
         override val id: String = "settings"
         override val title: String = "Settings"
@@ -79,7 +84,7 @@ object AppCatalog {
             title = "Google Home",
             packageName = "com.google.android.apps.chromecast.app"
         ),
-        LauncherTileSpec.Placeholder(
+        LauncherTileSpec.Sanctum(
             id = "sanctum",
             title = "Sanctum",
             statusLabel = "Coming soon"
@@ -121,6 +126,16 @@ object AppCatalog {
                         appIcon = null,
                         isInstalled = true,
                         badgeText = spec.statusLabel
+                    )
+                }
+
+                LauncherTileSpec.Sanctum -> {
+                    ResolvedLauncherTile(
+                        spec = spec,
+                        launchIntent = null,
+                        appIcon = null,
+                        isInstalled = true,
+                        badgeText = "Media Player"
                     )
                 }
                 LauncherTileSpec.FileManager -> {

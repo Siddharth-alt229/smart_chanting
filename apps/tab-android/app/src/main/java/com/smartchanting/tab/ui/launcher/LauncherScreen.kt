@@ -56,6 +56,7 @@ import com.smartchanting.tab.data.ActiveSession
 import com.smartchanting.tab.filemanager.ui.FileManagerScreen
 import com.smartchanting.tab.launcher.LauncherTileSpec
 import com.smartchanting.tab.launcher.ResolvedLauncherTile
+import com.smartchanting.tab.sanctum.ui.SanctumScreen
 
 @Composable
 fun LauncherScreen(
@@ -70,6 +71,7 @@ fun LauncherScreen(
     val context = LocalContext.current
     var activePlaceholder by remember { mutableStateOf<LauncherTileSpec.Placeholder?>(null) }
     var fileManagerOpen by remember { mutableStateOf(false) }
+    var sanctumOpen by remember { mutableStateOf(false) }
 
     if (fileManagerOpen) {
         BackHandler(enabled = true) {
