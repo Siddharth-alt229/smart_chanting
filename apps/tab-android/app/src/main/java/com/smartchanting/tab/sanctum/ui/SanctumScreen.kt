@@ -52,6 +52,10 @@ import com.smartchanting.tab.sanctum.lyrics.LanguageLyrics
 import com.smartchanting.tab.sanctum.lyrics.TimedLyricLine
 import com.smartchanting.tab.sanctum.lyrics.parseTimedLyrics
 import com.smartchanting.tab.sanctum.lyrics.activeLyricIndex
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import com.smartchanting.tab.R
+import java.util.Locale
 
 private enum class SanctumTab {
     TRACKS,
@@ -1002,4 +1006,28 @@ private fun formatPlaybackTime(milliseconds: Long): String {
     val seconds = totalSeconds % 60L
 
     return "%d:%02d".format(minutes, seconds)
+}
+
+private val devanagariFontFamily = FontFamily(
+    Font(R.font.noto_sans_devanagari)
+)
+
+private val tamilFontFamily = FontFamily(
+    Font(R.font.noto_sans_tamil)
+)
+
+private fun lyricFontFamily(languageTag: String): FontFamily {
+    val locale = Locale.forLanguageTag(languageTag)
+
+    return when {
+        locale.script == "Deva" ||
+                locale.language in setOf("hi", "mr", "ne", "sa", "mai", "kok") ->
+            devanagariFontFamily
+
+        locale.script == "Taml" ||
+                locale.language == "ta" ->
+            tamilFontFamily
+
+        else -> FontFamily.Default
+    }
 }
