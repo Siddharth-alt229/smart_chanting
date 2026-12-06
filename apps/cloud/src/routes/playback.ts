@@ -94,30 +94,107 @@ export function createPlaybackRouter(
         throw new AppError(400, "VALIDATION_FAILED", "Invalid command request");
       }
 
-      if (
-        type === "setVolume" &&
-        (!Number.isInteger(args.level) || args.level < 0 || args.level > 100)
-      ) {
-        throw new AppError(400, "VALIDATION_FAILED", "level must be an integer from 0 to 100");
-      }
+      const validEmptyArgs = Object.keys(args).length === 0;
 
-      if (
-        type === "adjustVolume" &&
-        (!Number.isInteger(args.delta) ||
-          args.delta < -100 ||
-          args.delta > 100 ||
-          args.delta === 0)
-      ) {
-        throw new AppError(400, "VALIDATION_FAILED", "delta must be a non-zero integer from -100 to 100");
-      }
+      switch (type) {
+        case "setVolume":
+          if (
+            !Number.isInteger(args.level) ||
+            args.level < 0 ||
+            args.level > 100
+          ) {
+            throw new AppError(
+              400,
+              "VALIDATION_FAILED",
+              "level must be an integer from 0 to 100",
+            );
+          }
+          break;
 
-      if (type !== "setVolume" && type !== "adjustVolume") {
-        throw new AppError(
-          422,
-          "NOT_APPLICABLE",
-          "Unsupported command type",
-          { reason: "UNSUPPORTED_COMMAND" },
-        );
+        case "adjustVolume":
+          if (
+            !Number.isInteger(args.delta) ||
+            args.delta < -100 ||
+            args.delta > 100 ||
+            args.delta === 0
+          ) {
+            throw new AppError(
+              400,
+              "VALIDATION_FAILED",
+              "delta must be a non-zero integer from -100 to 100",
+            );
+          }
+          break;
+
+        case "playTrack":
+          if (
+            typeof args.trackId !== "string" ||
+            args.trackId.length < 1 ||
+            args.trackId.length > 128
+          ) {
+            throw new AppError(400, "VALIDATION_FAILED", "Invalid trackId");
+          }
+          break;
+
+        case "playAlbum":
+          if (
+            typeof args.albumId !== "string" ||
+            args.albumId.length < 1 ||
+            args.albumId.length > 128
+          ) {
+            throw new AppError(400, "VALIDATION_FAILED", "Invalid albumId");
+          }
+          break;
+
+        case "setLoop":
+        case "setAutoplay":
+          if (
+            typeof args.enabled !== "boolean" ||
+            Object.keys(args).length !== 1
+          ) {
+            throw new AppError(
+              400,
+              "VALIDATION_FAILED",
+              "enabled must be a boolean",
+            );
+          }
+          break;
+
+        case "seekBy":
+          if (
+            typeof args.seconds !== "number" ||
+            !Number.isFinite(args.seconds) ||
+            args.seconds === 0 ||
+            Math.abs(args.seconds) > 3600
+          ) {
+            throw new AppError(
+              400,
+              "VALIDATION_FAILED",
+              "seconds must be a non-zero number between -3600 and 3600",
+            );
+          }
+          break;
+
+        case "play":
+        case "pause":
+        case "skipPrevious":
+        case "skipNext":
+          if (!validEmptyArgs) {
+            throw new AppError(
+              400,
+              "VALIDATION_FAILED",
+              "This command does not accept arguments",
+            );
+          }
+          break;
+
+        default:
+          throw new AppError(
+            422,
+            "NOT_APPLICABLE",
+            "Unsupported command type",
+            { reason: "UNSUPPORTED_COMMAND" },
+          );
       }
 
       const tabSession = await SessionModel.findOne({

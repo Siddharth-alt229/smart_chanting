@@ -1,4 +1,3 @@
-
 // apps/cloud/src/services/deviceHub.ts
 
 async function notifyHub(
@@ -36,16 +35,34 @@ function getStub(namespace: DeviceHubNamespace, deviceId: string) {
   return namespace.get(namespace.idFromName(deviceId));
 }
 
+export interface HubPlaybackStatus {
+  state: "playing" | "paused";
+  trackId: string;
+  trackTitle: string;
+  isAlbum: boolean;
+  albumId: string | null;
+  albumName: string | null;
+  loop: boolean;
+  autoplay: boolean;
+  positionMs: number;
+  durationMs: number;
+}
+
+export interface HubStatus {
+  online: boolean;
+  player: "none" | "external" | "sanctum";
+  playback: HubPlaybackStatus | null;
+  volume: number | null;
+  volumeStep: number | null;
+  volumeSteps: number | null;
+  reportedAt: string | null;
+}
+
 export async function getHubStatus(
   namespace: DeviceHubNamespace,
   deviceId: string,
   sessionId: string,
-): Promise<{
-  online: boolean;
-  volume: number | null;
-  volumeSteps: number | null;
-  reportedAt: string | null;
-}> {
+): Promise<HubStatus> {
   const url = new URL("https://device-hub.internal/status");
   url.searchParams.set("sessionId", sessionId);
 
@@ -57,7 +74,7 @@ export async function getHubStatus(
     throw new Error(`DeviceHub status request failed: ${response.status}`);
   }
 
-  return response.json();
+  return response.json() as Promise<HubStatus>;
 }
 
 export async function sendHubCommand(
@@ -66,8 +83,19 @@ export async function sendHubCommand(
   body: {
     sessionId: string;
     commandId: string;
-    type: "setVolume" | "adjustVolume";
-    args: { level: number } | { delta: number };
+    type:
+      | "setVolume"
+      | "adjustVolume"
+      | "playTrack"
+      | "playAlbum"
+      | "setLoop"
+      | "setAutoplay"
+      | "play"
+      | "pause"
+      | "seekBy"
+      | "skipPrevious"
+      | "skipNext";
+    args: Record<string, unknown>;
   },
 ): Promise<Response> {
   return getStub(namespace, deviceId).fetch(

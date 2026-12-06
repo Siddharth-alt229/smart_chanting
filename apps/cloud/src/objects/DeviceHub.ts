@@ -20,8 +20,37 @@ interface ConnectionRecord {
   helloReceived: boolean;
 }
 
+interface SanctumPlaybackStatus {
+  state: "playing" | "paused";
+  trackId: string;
+  trackTitle: string;
+  isAlbum: boolean;
+  albumId: string | null;
+  albumName: string | null;
+  loop: boolean;
+  autoplay: boolean;
+  positionMs: number;
+  durationMs: number;
+}
+
 interface TabStatusMessage {
   kind: "status";
+  player: "none" | "external" | "sanctum";
+  playback: SanctumPlaybackStatus | null;
+  volume: number;
+  volumeStep: number;
+  volumeSteps: number;
+  reportedAt: string;
+}
+
+interface StoredTabStatus extends TabStatusMessage {
+  receivedAt: string;
+}
+
+interface TabStatusMessage {
+  kind: "status";
+  player: "none" | "external" | "sanctum";
+  playback: SanctumPlaybackStatus | null;
   volume: number;
   volumeStep: number;
   volumeSteps: number;
@@ -71,9 +100,12 @@ function isIntegerInRange(
     (value as number) <= max;
 }
 
-function parseStatus(value: Record<string, unknown>): TabStatusMessage | null {
+function parseStatus(
+  value: Record<string, unknown>,
+): TabStatusMessage | null {
   if (
     value.kind !== "status" ||
+    !["none", "external", "sanctum"].includes(String(value.player)) ||
     !isIntegerInRange(value.volume, 0, 100) ||
     !isIntegerInRange(value.volumeStep, 0, 100) ||
     !isIntegerInRange(value.volumeSteps, 1, 100) ||
@@ -83,8 +115,67 @@ function parseStatus(value: Record<string, unknown>): TabStatusMessage | null {
     return null;
   }
 
+  let playback: SanctumPlaybackStatus | null = null;
+
+  if (value.player === "sanctum") {
+    if (!isRecord(value.playback)) return null;
+
+    const p = value.playback;
+
+    if (
+      (p.state !== "playing" && p.state !== "paused") ||
+      typeof p.trackId !== "string" ||
+      p.trackId.length < 1 ||
+      p.trackId.length > 128 ||
+      typeof p.trackTitle !== "string" ||
+      p.trackTitle.length > 200 ||
+      typeof p.isAlbum !== "boolean" ||
+      typeof p.loop !== "boolean" ||
+      typeof p.autoplay !== "boolean" ||
+      !isIntegerInRange(p.positionMs, 0, Number.MAX_SAFE_INTEGER) ||
+      !isIntegerInRange(p.durationMs, 0, Number.MAX_SAFE_INTEGER)
+    ) {
+      return null;
+    }
+
+    if (p.isAlbum) {
+      if (
+        typeof p.albumId !== "string" ||
+        p.albumId.length < 1 ||
+        p.albumId.length > 128 ||
+        typeof p.albumName !== "string" ||
+        p.albumName.length > 200
+      ) {
+        return null;
+      }
+    } else if (
+      p.albumId !== null ||
+      p.albumName !== null ||
+      p.autoplay !== false
+    ) {
+      return null;
+    }
+
+    playback = {
+      state: p.state,
+      trackId: p.trackId,
+      trackTitle: p.trackTitle,
+      isAlbum: p.isAlbum,
+      albumId: p.isAlbum ? p.albumId as string : null,
+      albumName: p.isAlbum ? p.albumName as string : null,
+      loop: p.loop,
+      autoplay: p.autoplay,
+      positionMs: p.positionMs as number,
+      durationMs: p.durationMs as number,
+    };
+  } else if (value.playback !== null) {
+    return null;
+  }
+
   return {
     kind: "status",
+    player: value.player as TabStatusMessage["player"],
+    playback,
     volume: value.volume,
     volumeStep: value.volumeStep,
     volumeSteps: value.volumeSteps,
@@ -244,10 +335,12 @@ export class DeviceHub extends DurableObject<Env> {
 
     return json(200, {
       online,
-      volume: lastStatus?.volume ?? null,
-      volumeSteps: lastStatus?.volumeSteps ?? null,
-      // This is the server receipt timestamp, not the tab's reportedAt.
-      reportedAt: lastStatus?.receivedAt ?? null,
+      player: online ? lastStatus?.player ?? "none" : "none",
+      playback: online ? lastStatus?.playback ?? null : null,
+      volume: online ? lastStatus?.volume ?? null : null,
+      volumeStep: online ? lastStatus?.volumeStep ?? null : null,
+      volumeSteps: online ? lastStatus?.volumeSteps ?? null : null,
+      reportedAt: online ? lastStatus?.receivedAt ?? null : null,
     });
   }
 
@@ -276,28 +369,82 @@ export class DeviceHub extends DurableObject<Env> {
       return json(400, { error: "VALIDATION_FAILED" });
     }
 
-    if (
-      type === "setVolume" &&
-      !isIntegerInRange(args.level, 0, 100)
-    ) {
-      return json(400, { error: "VALIDATION_FAILED" });
-    }
+    const validEmptyArgs = Object.keys(args).length === 0;
 
-    if (
-      type === "adjustVolume" &&
-      (!isIntegerInRange(args.delta, -100, 100) || args.delta === 0)
-    ) {
-      return json(400, { error: "VALIDATION_FAILED" });
-    }
+    switch (type) {
+      case "setVolume":
+        if (!isIntegerInRange(args.level, 0, 100)) {
+          return json(400, { error: "VALIDATION_FAILED" });
+        }
+        break;
 
-    if (type !== "setVolume" && type !== "adjustVolume") {
-      return json(422, {
-        error: {
-          code: "NOT_APPLICABLE",
-          message: "Unsupported command type",
-          details: { reason: "UNSUPPORTED_COMMAND" },
-        },
-      });
+      case "adjustVolume":
+        if (
+          !isIntegerInRange(args.delta, -100, 100) ||
+          args.delta === 0
+        ) {
+          return json(400, { error: "VALIDATION_FAILED" });
+        }
+        break;
+
+      case "playTrack":
+        if (
+          typeof args.trackId !== "string" ||
+          args.trackId.length < 1 ||
+          args.trackId.length > 128
+        ) {
+          return json(400, { error: "VALIDATION_FAILED" });
+        }
+        break;
+
+      case "playAlbum":
+        if (
+          typeof args.albumId !== "string" ||
+          args.albumId.length < 1 ||
+          args.albumId.length > 128
+        ) {
+          return json(400, { error: "VALIDATION_FAILED" });
+        }
+        break;
+
+      case "setLoop":
+      case "setAutoplay":
+        if (
+          typeof args.enabled !== "boolean" ||
+          Object.keys(args).length !== 1
+        ) {
+          return json(400, { error: "VALIDATION_FAILED" });
+        }
+        break;
+
+      case "seekBy":
+        if (
+          typeof args.seconds !== "number" ||
+          !Number.isFinite(args.seconds) ||
+          args.seconds === 0 ||
+          Math.abs(args.seconds) > 3600
+        ) {
+          return json(400, { error: "VALIDATION_FAILED" });
+        }
+        break;
+
+      case "play":
+      case "pause":
+      case "skipPrevious":
+      case "skipNext":
+        if (!validEmptyArgs) {
+          return json(400, { error: "VALIDATION_FAILED" });
+        }
+        break;
+
+      default:
+        return json(422, {
+          error: {
+            code: "NOT_APPLICABLE",
+            message: "Unsupported command type",
+            details: { reason: "UNSUPPORTED_COMMAND" },
+          },
+        });
     }
 
     if (
