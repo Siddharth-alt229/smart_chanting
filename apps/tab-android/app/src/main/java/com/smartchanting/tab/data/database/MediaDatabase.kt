@@ -637,8 +637,20 @@ interface MediaDao {
     @Query("SELECT * FROM albums WHERE _id = :albumId LIMIT 1")
     suspend fun getAlbumById(albumId: String): AlbumEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertAlbum(album: AlbumEntity)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAlbumIfAbsent(album: AlbumEntity): Long
+
+    @Update
+    suspend fun updateAlbumRow(album: AlbumEntity)
+
+    @Transaction
+    suspend fun upsertAlbum(album: AlbumEntity) {
+        val insertedRowId = insertAlbumIfAbsent(album)
+
+        if (insertedRowId == -1L) {
+            updateAlbumRow(album)
+        }
+    }
 
     @Query(
         """

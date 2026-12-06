@@ -56,6 +56,8 @@ import java.util.Locale
 import com.smartchanting.tab.SmartChantingApp
 import com.smartchanting.tab.data.sync.CloudMediaApiClient
 import com.smartchanting.tab.data.sync.LyricsTransferCoordinator
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 @Composable
 fun FileManagerScreen(
@@ -591,7 +593,12 @@ private fun AlbumDetailCard(
     }
 
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier
+                .padding(18.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Text("Album (${album.mediaType.wireValue})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             if (canMutate) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true)
@@ -627,7 +634,7 @@ private fun AlbumDetailCard(
 
             if (canMutate && compatibleAvailable.isNotEmpty()) {
                 Text("Add ${album.mediaType.wireValue} tracks:", fontWeight = FontWeight.SemiBold)
-                compatibleAvailable.take(6).forEach { cand ->
+                compatibleAvailable.forEach { cand ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
