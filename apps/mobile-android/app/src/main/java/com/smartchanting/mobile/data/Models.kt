@@ -148,3 +148,10 @@ data class LogoutRequest(
 data class LogoutResponse(
     @SerialName("logged_out") val loggedOut: Boolean = true
 )
+
+@Serializable
+data class RenameDeviceResponse(
+    val id: String,
+    @SerialName("device_name") val deviceName: String,
+    @SerialName("updated_at") val updatedAt: String
+)

@@ -202,7 +202,7 @@ class AuthRepository(
         name: String
     ) {
         val token = requireAccessToken()
-        api.patch<SimpleSuccessResponse>(
+        api.patch<RenameDeviceResponse>(
             "/devices/$deviceId",
             api.json.encodeToJsonElement(RenameDeviceRequest(name)),
             token
