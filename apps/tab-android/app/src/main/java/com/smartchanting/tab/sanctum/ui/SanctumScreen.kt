@@ -59,6 +59,7 @@ import java.util.Locale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.background
 
 private enum class SanctumTab {
     TRACKS,
@@ -105,6 +106,9 @@ fun SanctumScreen(
     var currentIsAlbum by remember { mutableStateOf(false) }
     var loopEnabled by remember { mutableStateOf(false) }
     var externalMedia by remember { mutableStateOf(false) }
+    var externalMediaIsVideo by remember {
+        mutableStateOf(false)
+    }
 
     // Album queue is maintained explicitly so autoplay can be disabled
 // without losing manual next/previous navigation.
@@ -225,6 +229,8 @@ fun SanctumScreen(
     }
 
     val currentTrack = tracks.firstOrNull { it.id == currentTrackId }
+    val showVideo = currentTrack?.mediaType == MediaType.VIDEO ||
+            (externalMedia && externalMediaIsVideo)
 
 
     val lyricsListState = rememberLazyListState()
@@ -271,18 +277,6 @@ fun SanctumScreen(
     LaunchedEffect(activeLyricsScrollIndex) {
         if (activeLyricsScrollIndex >= 0) {
             lyricsListState.animateScrollToItem(activeLyricsScrollIndex)
-        }
-    }
-
-    LaunchedEffect(currentTrack?.id) {
-        lyricsListState.scrollToItem(0)
-    }
-
-    LaunchedEffect(activeLyricsScrollIndex) {
-        if (activeLyricsScrollIndex >= 0) {
-            lyricsListState.animateScrollToItem(
-                activeLyricsScrollIndex
-            )
         }
     }
 
@@ -391,6 +385,7 @@ fun SanctumScreen(
         activeController.play()
 
         externalMedia = false
+        externalMediaIsVideo = false
         playbackNotice = null
     }
 
@@ -570,6 +565,9 @@ fun SanctumScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            externalMediaIsVideo = context.contentResolver
+                .getType(uri)
+                ?.startsWith("video/") == true
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
@@ -712,8 +710,6 @@ fun SanctumScreen(
                 style = MaterialTheme.typography.bodySmall
             )
         }
-
-        val showVideo = currentTrack?.mediaType == MediaType.VIDEO || externalMedia
 
         if (showVideo && !videoFullscreen) {
             Column(
@@ -1041,19 +1037,69 @@ fun SanctumScreen(
             }
 
 
+
             if (lyricsContent.isNotEmpty()) {
-                Card(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Card(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            "Lyrics",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Lyrics",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+
+                            Box {
+                                OutlinedButton(
+                                    enabled = lyricsContent.size > 1,
+                                    onClick = {
+                                        lyricsLanguageMenuExpanded = true
+                                    }
+                                ) {
+                                    Text(
+                                        selectedLyrics?.language?.let {
+                                            languageDisplayName(it)
+                                        } ?: "Language"
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = lyricsLanguageMenuExpanded,
+                                    onDismissRequest = {
+                                        lyricsLanguageMenuExpanded = false
+                                    }
+                                ) {
+                                    lyricsContent.forEach { languageLyrics ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    languageDisplayName(
+                                                        languageLyrics.language
+                                                    )
+                                                )
+                                            },
+                                            onClick = {
+                                                selectedLyricsLanguage =
+                                                    languageLyrics.language
+                                                lyricsLanguageMenuExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         Text(
                             currentTrack?.title ?: "",
@@ -1061,23 +1107,23 @@ fun SanctumScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        LazyColumn(
-                            state = lyricsListState,
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            lyricsContent.forEach { languageLyrics ->
+                        selectedLyrics?.let { languageLyrics ->
+                            val activeIndex =
+                                activeLyricsIndices[languageLyrics.language] ?: -1
 
-                                // Language heading
+                            LazyColumn(
+                                state = lyricsListState,
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 item(key = "language-${languageLyrics.language}") {
                                     Text(
-                                        languageLyrics.language,
+                                        languageDisplayName(languageLyrics.language),
                                         fontWeight = FontWeight.SemiBold,
                                         style = MaterialTheme.typography.titleSmall
                                     )
                                 }
 
-                                // Timestamped lyric lines
                                 items(
                                     languageLyrics.lines.size,
                                     key = { index ->
@@ -1085,8 +1131,6 @@ fun SanctumScreen(
                                     }
                                 ) { index ->
                                     val line = languageLyrics.lines[index]
-                                    val activeIndex =
-                                        activeLyricsIndices[languageLyrics.language] ?: -1
                                     val isActive = index == activeIndex
 
                                     Text(
@@ -1113,6 +1157,7 @@ fun SanctumScreen(
                     }
                 }
             }
+
 
         }
     }
