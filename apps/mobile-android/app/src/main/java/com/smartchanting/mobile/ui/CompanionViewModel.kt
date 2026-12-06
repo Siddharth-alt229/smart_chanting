@@ -19,6 +19,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.Closeable
+import kotlinx.serialization.json.*
+import com.smartchanting.mobile.data.IncomingInvite
+import com.smartchanting.mobile.data.MediaTrack
+import com.smartchanting.mobile.data.MediaAlbum
+import com.smartchanting.mobile.data.DeviceMember
+import com.smartchanting.mobile.data.DeviceInvite
+import com.smartchanting.mobile.data.PlaybackSnapshot
 
 data class CompanionUiState(
     val restoring: Boolean = true,
@@ -30,7 +37,17 @@ data class CompanionUiState(
     val sessions: List<SessionItem> = emptyList(),
     val selectedDevice: DeviceDetail? = null,
     val loadingDevices: Boolean = false,
-    val loadingSessions: Boolean = false
+    val loadingSessions: Boolean = false,
+    val incomingInvites: List<IncomingInvite> = emptyList(),
+    val tracks: List<MediaTrack> = emptyList(),
+    val albums: List<MediaAlbum> = emptyList(),
+    val deviceMembers: List<DeviceMember> = emptyList(),
+    val deviceInvites: List<DeviceInvite> = emptyList(),
+    val playbackStatus: PlaybackSnapshot? = null,
+    val loadingInvites: Boolean = false,
+    val loadingLibrary: Boolean = false,
+    val loadingMembers: Boolean = false,
+    val loadingPlayback: Boolean = false
 )
 
 class CompanionViewModel(context: Context) : Closeable {
@@ -262,6 +279,290 @@ class CompanionViewModel(context: Context) : Closeable {
             repository.deleteAccount(password)
             _state.value = CompanionUiState(restoring = false)
         })
+    }
+
+    // ---------- Incoming invitations ----------
+
+    fun loadIncomingInvites() {
+        scope.launch {
+            _state.value = _state.value.copy(loadingInvites = true)
+            try {
+                _state.value = _state.value.copy(
+                    incomingInvites = repository.loadIncomingInvites(),
+                    loadingInvites = false
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    loadingInvites = false,
+                    error = error.message ?: "Unable to load invitations."
+                )
+            }
+        }
+    }
+
+    fun respondToInvite(inviteId: String, accept: Boolean) {
+        launchAction({
+            if (accept) repository.acceptInvite(inviteId)
+            else repository.declineInvite(inviteId)
+
+            _state.value = _state.value.copy(
+                incomingInvites = repository.loadIncomingInvites(),
+                devices = repository.loadDevices()
+            )
+        }, if (accept) "Invitation accepted." else "Invitation declined.")
+    }
+
+// ---------- Device library ----------
+
+    fun loadLibrary(deviceId: String) {
+        scope.launch {
+            _state.value = _state.value.copy(
+                loadingLibrary = true,
+                error = null
+            )
+            try {
+                val tracks = repository.loadTracks(deviceId)
+                val albums = repository.loadAlbums(deviceId)
+                _state.value = _state.value.copy(
+                    tracks = tracks,
+                    albums = albums,
+                    loadingLibrary = false
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    loadingLibrary = false,
+                    error = error.message ?: "Unable to load the device library."
+                )
+            }
+        }
+    }
+
+    fun renameTrack(deviceId: String, trackId: String, title: String) {
+        launchAction({
+            repository.renameTrack(deviceId, trackId, title)
+            _state.value = _state.value.copy(
+                tracks = repository.loadTracks(deviceId)
+            )
+        }, "Track renamed.")
+    }
+
+    fun deleteTrack(deviceId: String, trackId: String) {
+        launchAction({
+            repository.deleteTrack(deviceId, trackId)
+            val tracks = repository.loadTracks(deviceId)
+            val albums = repository.loadAlbums(deviceId)
+            _state.value = _state.value.copy(
+                tracks = tracks,
+                albums = albums
+            )
+        }, "Track deleted.")
+    }
+
+    fun createAlbum(
+        deviceId: String,
+        name: String,
+        description: String,
+        mediaType: String,
+        trackIds: List<String>
+    ) {
+        launchAction({
+            repository.createAlbum(
+                deviceId,
+                name,
+                description,
+                mediaType,
+                trackIds
+            )
+            _state.value = _state.value.copy(
+                albums = repository.loadAlbums(deviceId)
+            )
+        }, "Album created.")
+    }
+
+    fun updateAlbum(
+        deviceId: String,
+        albumId: String,
+        name: String,
+        description: String,
+        trackIds: List<String>
+    ) {
+        launchAction({
+            repository.updateAlbum(
+                deviceId,
+                albumId,
+                name,
+                description,
+                trackIds
+            )
+            _state.value = _state.value.copy(
+                albums = repository.loadAlbums(deviceId)
+            )
+        }, "Album updated.")
+    }
+
+    fun deleteAlbum(deviceId: String, albumId: String) {
+        launchAction({
+            repository.deleteAlbum(deviceId, albumId)
+            _state.value = _state.value.copy(
+                albums = repository.loadAlbums(deviceId)
+            )
+        }, "Album deleted.")
+    }
+
+// ---------- Device membership and invitations ----------
+
+    fun loadDeviceAccess(deviceId: String) {
+        scope.launch {
+            _state.value = _state.value.copy(
+                loadingMembers = true,
+                error = null
+            )
+            try {
+                val members = repository.loadDeviceMembers(deviceId)
+                val invites = if (
+                    _state.value.selectedDevice?.role == "regular"
+                ) {
+                    emptyList()
+                } else {
+                    repository.loadDeviceInvites(deviceId)
+                }
+
+                _state.value = _state.value.copy(
+                    deviceMembers = members.members,
+                    deviceInvites = invites,
+                    loadingMembers = false
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    loadingMembers = false,
+                    error = error.message ?: "Unable to load device members."
+                )
+            }
+        }
+    }
+
+    fun createInvite(deviceId: String, identifier: String, role: String) {
+        launchAction({
+            repository.createInvite(deviceId, identifier, role)
+            _state.value = _state.value.copy(
+                deviceInvites = repository.loadDeviceInvites(deviceId)
+            )
+        }, "Invitation sent.")
+    }
+
+    fun cancelInvite(deviceId: String, inviteId: String) {
+        launchAction({
+            repository.cancelInvite(deviceId, inviteId)
+            _state.value = _state.value.copy(
+                deviceInvites = repository.loadDeviceInvites(deviceId)
+            )
+        }, "Invitation cancelled.")
+    }
+
+    fun changeMemberRole(deviceId: String, userId: String, role: String) {
+        launchAction({
+            repository.changeMemberRole(deviceId, userId, role)
+            _state.value = _state.value.copy(
+                deviceMembers = repository.loadDeviceMembers(deviceId).members
+            )
+        }, "Member role updated.")
+    }
+
+    fun removeMember(deviceId: String, userId: String) {
+        launchAction({
+            repository.removeMember(deviceId, userId)
+            _state.value = _state.value.copy(
+                deviceMembers = repository.loadDeviceMembers(deviceId).members
+            )
+        }, "Member removed.")
+    }
+
+// ---------- Remote playback ----------
+
+    fun refreshPlayback(deviceId: String) {
+        scope.launch {
+            _state.value = _state.value.copy(loadingPlayback = true)
+            try {
+                _state.value = _state.value.copy(
+                    playbackStatus = repository.loadPlaybackStatus(deviceId),
+                    loadingPlayback = false
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    loadingPlayback = false,
+                    error = error.message ?: "Unable to retrieve playback status."
+                )
+            }
+        }
+    }
+
+    fun sendPlaybackCommand(
+        deviceId: String,
+        type: String,
+        args: JsonObject = buildJsonObject {}
+    ) {
+        launchAction({
+            repository.sendPlaybackCommand(deviceId, type, args)
+            _state.value = _state.value.copy(
+                playbackStatus = repository.loadPlaybackStatus(deviceId)
+            )
+        }, "Command acknowledged.")
+    }
+
+    fun playTrack(deviceId: String, trackId: String) {
+        sendPlaybackCommand(
+            deviceId,
+            "playTrack",
+            buildJsonObject { put("trackId", trackId) }
+        )
+    }
+
+    fun playAlbum(deviceId: String, albumId: String) {
+        sendPlaybackCommand(
+            deviceId,
+            "playAlbum",
+            buildJsonObject { put("albumId", albumId) }
+        )
+    }
+
+    fun setPlaybackLoop(deviceId: String, enabled: Boolean) {
+        sendPlaybackCommand(
+            deviceId,
+            "setLoop",
+            buildJsonObject { put("enabled", enabled) }
+        )
+    }
+
+    fun setPlaybackAutoplay(deviceId: String, enabled: Boolean) {
+        sendPlaybackCommand(
+            deviceId,
+            "setAutoplay",
+            buildJsonObject { put("enabled", enabled) }
+        )
+    }
+
+    fun seekPlayback(deviceId: String, seconds: Double) {
+        sendPlaybackCommand(
+            deviceId,
+            "seekBy",
+            buildJsonObject { put("seconds", seconds) }
+        )
+    }
+
+    fun setDeviceVolume(deviceId: String, level: Int) {
+        sendPlaybackCommand(
+            deviceId,
+            "setVolume",
+            buildJsonObject { put("level", level) }
+        )
     }
 
     fun clearMessages() {
