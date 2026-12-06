@@ -1006,97 +1006,119 @@ const albumControlsDisabled =
           </div>
         )}
 
-        <div className="sc-actions-row">
-          <button
-            type="button"
-            className="sc-btn sc-btn-secondary"
-            disabled={playbackControlsDisabled}
-            onClick={() =>
-              void sendPlayerCommand({ type: "seekBy", args: { seconds: -10 } })
-            }
-          >
-            −10s
-          </button>
 
-          <button
-            type="button"
-            className="sc-btn sc-btn-primary"
-            disabled={playbackControlsDisabled}
-            onClick={() =>
-              void sendPlayerCommand({
-                type: currentPlayback?.state === "playing" ? "pause" : "play",
-                args: {},
-              })
-            }
-          >
-            {currentPlayback?.state === "playing" ? "Pause" : "Play"}
-          </button>
+<div className="sc-player-controls">
+  <div className="sc-player-transport">
+    <button
+      type="button"
+      className="sc-btn sc-btn-secondary sc-icon-btn"
+      aria-label="Rewind 10 seconds"
+      title="Rewind 10 seconds"
+      disabled={playbackControlsDisabled}
+      onClick={() =>
+        void sendPlayerCommand({ type: "seekBy", args: { seconds: -10 } })
+      }
+    >
+      ↶10
+    </button>
 
-          <button
-            type="button"
-            className="sc-btn sc-btn-secondary"
-            disabled={playbackControlsDisabled}
-            onClick={() =>
-              void sendPlayerCommand({ type: "seekBy", args: { seconds: 10 } })
-            }
-          >
-            +10s
-          </button>
-        </div>
+    <button
+      type="button"
+      className="sc-btn sc-btn-secondary sc-icon-btn"
+      aria-label="Previous track"
+      title="Previous track"
+      disabled={albumControlsDisabled}
+      onClick={() =>
+        void sendPlayerCommand({ type: "skipPrevious", args: {} })
+      }
+    >
+      |◀
+    </button>
 
-        <div className="sc-actions-row">
-          <button
-            type="button"
-            className="sc-btn sc-btn-secondary"
-            disabled={albumControlsDisabled}
-            onClick={() =>
-              void sendPlayerCommand({ type: "skipPrevious", args: {} })
-            }
-          >
-            Previous track
-          </button>
+    <button
+      type="button"
+      className="sc-btn sc-btn-primary sc-icon-btn sc-play-btn"
+      aria-label={currentPlayback?.state === "playing" ? "Pause" : "Play"}
+      title={currentPlayback?.state === "playing" ? "Pause" : "Play"}
+      disabled={playbackControlsDisabled}
+      onClick={() =>
+        void sendPlayerCommand({
+          type: currentPlayback?.state === "playing" ? "pause" : "play",
+          args: {},
+        })
+      }
+    >
+      {currentPlayback?.state === "playing" ? "Ⅱ" : "▶"}
+    </button>
 
-          <button
-            type="button"
-            className="sc-btn sc-btn-secondary"
-            disabled={albumControlsDisabled}
-            onClick={() =>
-              void sendPlayerCommand({ type: "skipNext", args: {} })
-            }
-          >
-            Next track
-          </button>
-        </div>
+    <button
+      type="button"
+      className="sc-btn sc-btn-secondary sc-icon-btn"
+      aria-label="Next track"
+      title="Next track"
+      disabled={albumControlsDisabled}
+      onClick={() =>
+        void sendPlayerCommand({ type: "skipNext", args: {} })
+      }
+    >
+      ▶|
+    </button>
 
-        <div className="sc-actions-row">
-          <button
-            type="button"
-            className="sc-btn sc-btn-secondary"
-            disabled={playbackControlsDisabled}
-            onClick={() =>
-              void sendPlayerCommand({
-                type: "setLoop",
-                args: { enabled: !currentPlayback?.loop },
-              })
-            }
-          >
-            {currentPlayback?.loop ? "Disable loop" : "Enable loop"}
-          </button>
+    <button
+      type="button"
+      className="sc-btn sc-btn-secondary sc-icon-btn"
+      aria-label="Forward 10 seconds"
+      title="Forward 10 seconds"
+      disabled={playbackControlsDisabled}
+      onClick={() =>
+        void sendPlayerCommand({ type: "seekBy", args: { seconds: 10 } })
+      }
+    >
+      10↷
+    </button>
+  </div>
 
-          <button
-            type="button"
-            className="sc-btn sc-btn-secondary"
-            disabled={albumControlsDisabled}
-            onClick={() =>
-              void sendPlayerCommand({
-                type: "setAutoplay",
-                args: { enabled: !currentPlayback?.autoplay },
-              })
-            }
-          >
-            {currentPlayback?.autoplay ? "Disable autoplay" : "Enable autoplay"}
-          </button>
-        </div>
+  <div className="sc-player-options">
+    <button
+      type="button"
+      className={`sc-btn sc-btn-secondary sc-icon-btn ${
+        currentPlayback?.loop ? "sc-control-active" : ""
+      }`}
+      aria-label={currentPlayback?.loop ? "Disable loop" : "Enable loop"}
+      aria-pressed={Boolean(currentPlayback?.loop)}
+      title={currentPlayback?.isAlbum ? "Loop album" : "Loop track"}
+      disabled={playbackControlsDisabled}
+      onClick={() =>
+        void sendPlayerCommand({
+          type: "setLoop",
+          args: { enabled: !currentPlayback?.loop },
+        })
+      }
+    >
+      ↻
+    </button>
+
+    <button
+      type="button"
+      className={`sc-btn sc-btn-secondary sc-icon-btn ${
+        currentPlayback?.autoplay ? "sc-control-active" : ""
+      }`}
+      aria-label={currentPlayback?.autoplay ? "Disable autoplay" : "Enable autoplay"}
+      aria-pressed={Boolean(currentPlayback?.autoplay)}
+      title="Album autoplay"
+      disabled={albumControlsDisabled}
+      onClick={() =>
+        void sendPlayerCommand({
+          type: "setAutoplay",
+          args: { enabled: !currentPlayback?.autoplay },
+        })
+      }
+    >
+      ⤳
+    </button>
+  </div>
+</div>
+
 
       </div>
 

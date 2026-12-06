@@ -662,3 +662,73 @@ code {
     flex: 1 1 120px;
   }
 }
+
+
+.sc-player-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.sc-player-transport,
+.sc-player-options {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.sc-icon-btn {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  font-size: 1.15rem;
+  font-weight: 600;
+  border-radius: 50%;
+}
+
+.sc-play-btn {
+  width: 54px;
+  height: 54px;
+  font-size: 1.4rem;
+}
+
+.sc-control-active {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+.sc-icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (max-width: 480px) {
+  .sc-player-transport {
+    gap: 6px;
+  }
+
+  .sc-icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .sc-play-btn {
+    width: 50px;
+    height: 50px;
+  }
+}
+
+.sc-control-active {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.sc-control-active:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
