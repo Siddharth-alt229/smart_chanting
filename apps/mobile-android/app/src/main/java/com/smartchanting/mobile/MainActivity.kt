@@ -16,7 +16,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.smartchanting.mobile.data.RegisterRequest
 import com.smartchanting.mobile.ui.CompanionViewModel
-import kotlinx.coroutines.flow.collectAsState
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

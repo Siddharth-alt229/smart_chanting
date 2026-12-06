@@ -14,7 +14,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
 class ApiClient(
-    private val baseUrl: String
+    @PublishedApi
+    internal val baseUrl: String
 ) {
     @PublishedApi
     internal val json = Json {
@@ -93,7 +94,8 @@ class ApiClient(
     }
 
     companion object {
-        private val JSON_MEDIA_TYPE =
+        @PublishedApi
+        internal val JSON_MEDIA_TYPE =
             "application/json; charset=utf-8".toMediaType()
     }
 }
