@@ -19,9 +19,11 @@ import com.smartchanting.mobile.data.DeviceDetail
 import com.smartchanting.mobile.data.RegisterRequest
 import com.smartchanting.mobile.data.SessionItem
 import com.smartchanting.mobile.ui.CompanionViewModel
+import com.smartchanting.mobile.data.MediaTrack
+import com.smartchanting.mobile.data.MediaAlbum
 
 private enum class Screen {
-    HOME, ACCOUNT, DEVICES, SESSIONS, DEVICE_DETAIL, INVITATIONS
+    HOME, ACCOUNT, DEVICES, SESSIONS, DEVICE_DETAIL, DEVICE_LIBRARY, INVITATIONS
 }
 
 class MainActivity : ComponentActivity() {
@@ -90,6 +92,45 @@ class MainActivity : ComponentActivity() {
                                     onLogout = controller::logout
                                 )
 
+                                Screen.DEVICE_LIBRARY -> LibraryScreen(
+                                    device = state.selectedDevice,
+                                    tracks = state.tracks,
+                                    albums = state.albums,
+                                    loading = state.loadingLibrary,
+                                    busy = state.busy,
+                                    error = state.error,
+                                    message = state.message,
+                                    onBack = { screen = Screen.DEVICE_DETAIL },
+                                    onRefresh = {
+                                        selectedDeviceId?.let(controller::loadLibrary)
+                                    },
+                                    onRenameTrack = { trackId, title ->
+                                        selectedDeviceId?.let {
+                                            controller.renameTrack(it, trackId, title)
+                                        }
+                                    },
+                                    onDeleteTrack = { trackId ->
+                                        selectedDeviceId?.let {
+                                            controller.deleteTrack(it, trackId)
+                                        }
+                                    },
+                                    onCreateAlbum = { name, description, mediaType, trackIds ->
+                                        selectedDeviceId?.let {
+                                            controller.createAlbum(it, name, description, mediaType, trackIds)
+                                        }
+                                    },
+                                    onUpdateAlbum = { albumId, name, description, trackIds ->
+                                        selectedDeviceId?.let {
+                                            controller.updateAlbum(it, albumId, name, description, trackIds)
+                                        }
+                                    },
+                                    onDeleteAlbum = { albumId ->
+                                        selectedDeviceId?.let {
+                                            controller.deleteAlbum(it, albumId)
+                                        }
+                                    }
+                                )
+
                                 Screen.INVITATIONS -> IncomingInvitationsScreen(
                                     invites = state.incomingInvites,
                                     loading = state.loadingInvites,
@@ -151,6 +192,12 @@ class MainActivity : ComponentActivity() {
                                     onRename = { name ->
                                         selectedDeviceId?.let {
                                             controller.renameDevice(it, name)
+                                        }
+                                    },
+                                    onLibrary = {
+                                        selectedDeviceId?.let {
+                                            controller.loadLibrary(it)
+                                            screen = Screen.DEVICE_LIBRARY
                                         }
                                     },
                                     onDelete = { password ->
@@ -626,6 +673,589 @@ private fun DevicesScreen(
 
 
 @Composable
+private fun LibraryScreen(
+    device: DeviceDetail?,
+    tracks: List<MediaTrack>,
+    albums: List<MediaAlbum>,
+    loading: Boolean,
+    busy: Boolean,
+    error: String?,
+    message: String?,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onRenameTrack: (String, String) -> Unit,
+    onDeleteTrack: (String) -> Unit,
+    onCreateAlbum: (String, String, String, List<String>) -> Unit,
+    onUpdateAlbum: (String, String, String, List<String>) -> Unit,
+    onDeleteAlbum: (String) -> Unit
+) {
+    val canManage = device?.role == "admin" ||
+            device?.role == "root_admin"
+
+    var renameTarget by remember { mutableStateOf<MediaTrack?>(null) }
+    var deleteTrackTarget by remember { mutableStateOf<MediaTrack?>(null) }
+    var deleteAlbumTarget by remember { mutableStateOf<MediaAlbum?>(null) }
+    var editingAlbum by remember { mutableStateOf<MediaAlbum?>(null) }
+    var showAlbumEditor by remember { mutableStateOf(false) }
+
+    var renameTitle by remember(renameTarget?.id) {
+        mutableStateOf(renameTarget?.title.orEmpty())
+    }
+
+    val trackById = remember(tracks) {
+        tracks.associateBy { it.id }
+    }
+
+    Page(
+        title = "Cloud library",
+        onBack = onBack
+    ) {
+        if (error != null) ErrorText(error)
+        if (message != null) SuccessText(message)
+
+        if (device == null) {
+            CircularProgressIndicator()
+            return@Page
+        }
+
+        Text(
+            device.deviceName,
+            style = MaterialTheme.typography.titleLarge
+        )
+        Text(
+            if (canManage) {
+                "You can manage this device's cloud library."
+            } else {
+                "Read-only library access."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        OutlinedButton(
+            onClick = onRefresh,
+            enabled = !loading && !busy,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (loading) "Refreshing…" else "Refresh library")
+        }
+
+        if (loading && tracks.isEmpty() && albums.isEmpty()) {
+            CircularProgressIndicator()
+            return@Page
+        }
+
+        HorizontalDivider()
+
+        // ---------- Tracks ----------
+
+        Text(
+            "Tracks (${tracks.size})",
+            style = MaterialTheme.typography.titleLarge
+        )
+
+        if (tracks.isEmpty()) {
+            Text("No tracks in this device's cloud library.")
+        } else {
+            tracks.forEach { track ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            track.title,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            "${track.mediaType} • ${track.format.uppercase()} • " +
+                                    "${track.state}"
+                        )
+                        Text(
+                            "${track.sizeBytes} bytes • " +
+                                    "${track.durationMs / 1000}s • " +
+                                    "Revision ${track.revision}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
+                        if (track.lyrics.isNotEmpty()) {
+                            Text(
+                                "Lyrics: " + track.lyrics.joinToString {
+                                    "${it.lang} (${it.filename})"
+                                },
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        if (canManage) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        renameTitle = track.title
+                                        renameTarget = track
+                                    },
+                                    enabled = !busy
+                                ) {
+                                    Text("Rename")
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        deleteTrackTarget = track
+                                    },
+                                    enabled = !busy
+                                ) {
+                                    Text(
+                                        "Delete",
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider()
+
+        // ---------- Albums ----------
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Albums (${albums.size})",
+                style = MaterialTheme.typography.titleLarge
+            )
+
+            if (canManage) {
+                TextButton(
+                    onClick = {
+                        editingAlbum = null
+                        showAlbumEditor = true
+                    },
+                    enabled = !busy
+                ) {
+                    Text("Create")
+                }
+            }
+        }
+
+        if (albums.isEmpty()) {
+            Text("No albums in this device's cloud library.")
+        } else {
+            albums.forEach { album ->
+                val orderedTitles = album.trackIds.mapIndexed { index, id ->
+                    val title = trackById[id]?.title ?: "Unknown track"
+                    "${index + 1}. $title"
+                }
+
+                Card(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            album.name,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+
+                        if (album.description.isNotBlank()) {
+                            Text(album.description)
+                        }
+
+                        Text(
+                            "${album.mediaType} • ${album.trackIds.size} tracks • " +
+                                    "Revision ${album.revision}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
+                        if (orderedTitles.isEmpty()) {
+                            Text("This album is empty.")
+                        } else {
+                            orderedTitles.forEach {
+                                Text(it)
+                            }
+                        }
+
+                        if (canManage) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        editingAlbum = album
+                                        showAlbumEditor = true
+                                    },
+                                    enabled = !busy
+                                ) {
+                                    Text("Edit")
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        deleteAlbumTarget = album
+                                    },
+                                    enabled = !busy
+                                ) {
+                                    Text(
+                                        "Delete",
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Rename track ----------
+
+    renameTarget?.let { track ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename track") },
+            text = {
+                OutlinedTextField(
+                    value = renameTitle,
+                    onValueChange = { renameTitle = it },
+                    label = { Text("Track title") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && renameTitle.isNotBlank() &&
+                            renameTitle.trim() != track.title,
+                    onClick = {
+                        onRenameTrack(track.id, renameTitle.trim())
+                        renameTarget = null
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // ---------- Delete track ----------
+
+    deleteTrackTarget?.let { track ->
+        AlertDialog(
+            onDismissRequest = { deleteTrackTarget = null },
+            title = { Text("Delete track?") },
+            text = {
+                Text(
+                    "Delete '${track.title}' from this device's cloud library? " +
+                            "It will also be removed from every album containing it."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        onDeleteTrack(track.id)
+                        deleteTrackTarget = null
+                    }
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTrackTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // ---------- Create / edit album ----------
+
+    if (showAlbumEditor) {
+        AlbumEditorDialog(
+            tracks = tracks,
+            album = editingAlbum,
+            busy = busy,
+            onDismiss = {
+                showAlbumEditor = false
+                editingAlbum = null
+            },
+            onSave = { name, description, mediaType, trackIds ->
+                val existing = editingAlbum
+
+                if (existing == null) {
+                    onCreateAlbum(name, description, mediaType, trackIds)
+                } else {
+                    onUpdateAlbum(
+                        existing.id,
+                        name,
+                        description,
+                        trackIds
+                    )
+                }
+
+                showAlbumEditor = false
+                editingAlbum = null
+            }
+        )
+    }
+
+    // ---------- Delete album ----------
+
+    deleteAlbumTarget?.let { album ->
+        AlertDialog(
+            onDismissRequest = { deleteAlbumTarget = null },
+            title = { Text("Delete album?") },
+            text = {
+                Text(
+                    "Delete '${album.name}'? The tracks themselves will remain " +
+                            "in the cloud library."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        onDeleteAlbum(album.id)
+                        deleteAlbumTarget = null
+                    }
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteAlbumTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AlbumEditorDialog(
+    tracks: List<MediaTrack>,
+    album: MediaAlbum?,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, List<String>) -> Unit
+) {
+    var name by remember(album?.id) {
+        mutableStateOf(album?.name.orEmpty())
+    }
+    var description by remember(album?.id) {
+        mutableStateOf(album?.description.orEmpty())
+    }
+    var mediaType by remember(album?.id) {
+        mutableStateOf(album?.mediaType ?: "audio")
+    }
+    var typeMenuExpanded by remember { mutableStateOf(false) }
+
+    var selectedTrackIds by remember(album?.id) {
+        mutableStateOf(album?.trackIds ?: emptyList())
+    }
+
+    val compatibleTracks = tracks.filter {
+        it.mediaType == mediaType
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (album == null) "Create album" else "Edit album")
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Album name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (album == null) {
+                    Text("Media type")
+
+                    Box {
+                        OutlinedButton(
+                            onClick = { typeMenuExpanded = true }
+                        ) {
+                            Text(mediaType)
+                        }
+
+                        DropdownMenu(
+                            expanded = typeMenuExpanded,
+                            onDismissRequest = {
+                                typeMenuExpanded = false
+                            }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("audio") },
+                                onClick = {
+                                    mediaType = "audio"
+                                    selectedTrackIds = emptyList()
+                                    typeMenuExpanded = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("video") },
+                                onClick = {
+                                    mediaType = "video"
+                                    selectedTrackIds = emptyList()
+                                    typeMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    Text("Media type: $mediaType")
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    "Track order",
+                    style = MaterialTheme.typography.titleSmall
+                )
+
+                if (selectedTrackIds.isEmpty()) {
+                    Text("No tracks selected.")
+                } else {
+                    selectedTrackIds.forEachIndexed { index, id ->
+                        val title = tracks.firstOrNull {
+                            it.id == id
+                        }?.title ?: id
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${index + 1}. $title",
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            TextButton(
+                                enabled = index > 0,
+                                onClick = {
+                                    selectedTrackIds =
+                                        selectedTrackIds.toMutableList().apply {
+                                            val item = removeAt(index)
+                                            add(index - 1, item)
+                                        }
+                                }
+                            ) {
+                                Text("↑")
+                            }
+
+                            TextButton(
+                                enabled = index < selectedTrackIds.lastIndex,
+                                onClick = {
+                                    selectedTrackIds =
+                                        selectedTrackIds.toMutableList().apply {
+                                            val item = removeAt(index)
+                                            add(index + 1, item)
+                                        }
+                                }
+                            ) {
+                                Text("↓")
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    "Add or remove tracks",
+                    style = MaterialTheme.typography.titleSmall
+                )
+
+                if (compatibleTracks.isEmpty()) {
+                    Text("No compatible tracks available.")
+                } else {
+                    compatibleTracks.forEach { track ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = track.id in selectedTrackIds,
+                                onCheckedChange = { checked ->
+                                    selectedTrackIds =
+                                        if (checked) {
+                                            selectedTrackIds + track.id
+                                        } else {
+                                            selectedTrackIds.filterNot {
+                                                it == track.id
+                                            }
+                                        }
+                                }
+                            )
+
+                            Column(Modifier.weight(1f)) {
+                                Text(track.title)
+                                Text(
+                                    "${track.format.uppercase()} • ${track.state}",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && name.isNotBlank(),
+                onClick = {
+                    onSave(
+                        name.trim(),
+                        description.trim(),
+                        mediaType,
+                        selectedTrackIds
+                    )
+                }
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+
+
+@Composable
 private fun DeviceDetailScreen(
     device: DeviceDetail?,
     currentUserId: String,
@@ -639,6 +1269,7 @@ private fun DeviceDetailScreen(
     onRename: (String) -> Unit,
     onDelete: (String) -> Unit,
     onRefreshAccess: () -> Unit,
+    onLibrary: () -> Unit,
     onInvite: (String, String) -> Unit,
     onCancelInvite: (String) -> Unit,
     onChangeRole: (String, String) -> Unit,
@@ -684,6 +1315,16 @@ private fun DeviceDetailScreen(
             Text("Library revision: ${device.libraryRevision}")
             Text("Created: ${device.createdAt}")
             Text("Updated: ${device.updatedAt}")
+
+            Button(
+                onClick = onLibrary,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Open cloud library")
+            }
+
+            HorizontalDivider()
 
             HorizontalDivider()
 

@@ -323,11 +323,16 @@ class CompanionViewModel(context: Context) : Closeable {
         scope.launch {
             _state.value = _state.value.copy(
                 loadingLibrary = true,
-                error = null
+                error = null,
+                message = null,
+                tracks = emptyList(),
+                albums = emptyList()
             )
+
             try {
                 val tracks = repository.loadTracks(deviceId)
                 val albums = repository.loadAlbums(deviceId)
+
                 _state.value = _state.value.copy(
                     tracks = tracks,
                     albums = albums,
@@ -338,7 +343,8 @@ class CompanionViewModel(context: Context) : Closeable {
             } catch (error: Exception) {
                 _state.value = _state.value.copy(
                     loadingLibrary = false,
-                    error = error.message ?: "Unable to load the device library."
+                    error = error.message
+                        ?: "Unable to load the device library."
                 )
             }
         }
