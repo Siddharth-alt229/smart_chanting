@@ -621,19 +621,9 @@ fun SanctumScreen(
             ) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
-                    factory = {  viewContext ->
+                    factory = { viewContext ->
                         PlayerView(viewContext).apply {
                             useController = true
-
-                            // Show the seek controls for video playback.
-                            showRewindButton = true
-                            showFastForwardButton = true
-
-                            // This is a video player, not an album-navigation screen.
-                            showPreviousButton = false
-                            showNextButton = false
-
-                            // Hide the controls automatically after a short interval.
                             controllerShowTimeoutMs = 3000
                             player = controller
                         }
