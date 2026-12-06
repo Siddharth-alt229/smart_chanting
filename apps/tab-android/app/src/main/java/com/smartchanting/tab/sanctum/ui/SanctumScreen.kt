@@ -47,6 +47,11 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.smartchanting.tab.sanctum.lyrics.LanguageLyrics
+import com.smartchanting.tab.sanctum.lyrics.TimedLyricLine
+import com.smartchanting.tab.sanctum.lyrics.parseTimedLyrics
+import com.smartchanting.tab.sanctum.lyrics.activeLyricIndex
 
 private enum class SanctumTab {
     TRACKS,
@@ -105,7 +110,9 @@ fun SanctumScreen(
     var duration by remember { mutableStateOf(0L) }
     var endedHandledForTrackId by remember { mutableStateOf<String?>(null) }
 
-    var lyricsContent by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var lyricsContent by remember {
+        mutableStateOf<List<LanguageLyrics>>(emptyList())
+    }
     var playbackNotice by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
 
@@ -201,35 +208,107 @@ fun SanctumScreen(
 
     val currentTrack = tracks.firstOrNull { it.id == currentTrackId }
 
+
+    val lyricsListState = rememberLazyListState()
+
+    val activeLyricsIndices = remember(
+        lyricsContent,
+        currentPosition
+    ) {
+        lyricsContent.associate { languageLyrics ->
+            languageLyrics.language to activeLyricIndex(
+                languageLyrics.lines,
+                currentPosition
+            )
+        }
+    }
+
+    val activeLyricsScrollIndex = remember(
+        lyricsContent,
+        activeLyricsIndices
+    ) {
+        var offset = 0
+        var targetIndex = -1
+
+        for (languageLyrics in lyricsContent) {
+            // Account for the language heading.
+            offset++
+
+            val activeIndex =
+                activeLyricsIndices[languageLyrics.language] ?: -1
+
+            if (targetIndex == -1 && activeIndex >= 0) {
+                targetIndex = offset + activeIndex
+            }
+
+            offset += languageLyrics.lines.size
+        }
+
+        targetIndex
+    }
+
+    LaunchedEffect(currentTrack?.id) {
+        lyricsListState.scrollToItem(0)
+    }
+
+    LaunchedEffect(activeLyricsScrollIndex) {
+        if (activeLyricsScrollIndex >= 0) {
+            lyricsListState.animateScrollToItem(
+                activeLyricsScrollIndex
+            )
+        }
+    }
+
+
     // Load all available language files for the current track.
+
+
     LaunchedEffect(currentTrack?.id, storage) {
         lyricsContent = emptyList()
 
         val track = currentTrack ?: return@LaunchedEffect
-        if (track.mediaType != MediaType.AUDIO) return@LaunchedEffect
+
+        if (track.mediaType != MediaType.AUDIO) {
+            return@LaunchedEffect
+        }
 
         val availability = storage.checkStorageAvailability()
+
         if (availability !is StorageAvailability.Available) {
             return@LaunchedEffect
         }
 
         lyricsContent = withContext(Dispatchers.IO) {
-            track.lyrics.mapNotNull { entry ->
-                val file = File(
-                    availability.libraryRootDir.parentFile,
-                    entry.localFilePath
-                )
+            track.lyrics
+                .take(3)
+                .mapNotNull { entry ->
+                    val file = File(
+                        availability.libraryRootDir.parentFile,
+                        entry.localFilePath
+                    )
 
-                if (!file.exists() || !file.isFile) {
-                    null
-                } else {
+                    if (!file.exists() || !file.isFile) {
+                        return@mapNotNull null
+                    }
+
                     runCatching {
-                        entry.lang to file.readText(Charsets.UTF_8)
+                        val content = file.readText(Charsets.UTF_8)
+                        val parsed = parseTimedLyrics(content)
+
+                        if (parsed.isEmpty()) {
+                            null
+                        } else {
+                            LanguageLyrics(
+                                language = entry.lang,
+                                lines = parsed
+                            )
+                        }
                     }.getOrNull()
                 }
-            }
         }
     }
+
+
 
     suspend fun buildMediaItem(track: Track): MediaItem? {
         return when (val result = repository.getLocalMedia(track.id)) {
