@@ -132,6 +132,8 @@ interface MediaLibrary {
 
     suspend fun getTrack(trackId: String): Track?
     suspend fun getAlbum(albumId: String): Album?
+    suspend fun getTrackByCloudId(cloudTrackId: String): Track?
+    suspend fun getAlbumByCloudId(cloudAlbumId: String): Album?
     suspend fun listTracks(mediaType: MediaType? = null): List<Track>
     suspend fun listAlbums(mediaType: MediaType? = null): List<Album>
     suspend fun getLyrics(trackId: String, language: String): LyricsEntry?
@@ -300,6 +302,20 @@ class MediaLibraryRepository(
     override suspend fun getAlbum(albumId: String): Album? = withContext(Dispatchers.IO) {
         dao.getAlbumById(albumId)?.let { mapAlbum(it) }
     }
+
+    override suspend fun getTrackByCloudId(cloudTrackId: String): Track? =
+        withContext(Dispatchers.IO) {
+            dao.getTrackByCloudId(cloudTrackId)
+                ?.takeIf { it.deletedAt == null }
+                ?.let { mapTrack(it) }
+        }
+
+    override suspend fun getAlbumByCloudId(cloudAlbumId: String): Album? =
+        withContext(Dispatchers.IO) {
+            dao.getAlbumByCloudId(cloudAlbumId)
+                ?.takeIf { it.deletedAt == null }
+                ?.let { mapAlbum(it) }
+        }
 
     override suspend fun listTracks(mediaType: MediaType?): List<Track> = withContext(Dispatchers.IO) {
         val entities = if (mediaType == null) {

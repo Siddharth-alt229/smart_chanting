@@ -174,7 +174,10 @@ class SanctumPlaybackService : MediaSessionService() {
             return RemoteCommandOutcome(false, "PLAYER_BUSY")
         }
 
-        val resolved = buildMediaItem(trackId)
+        val track = repository.getTrackByCloudId(trackId)
+            ?: return RemoteCommandOutcome(false, "TRACK_UNAVAILABLE")
+
+        val resolved = buildMediaItem(track.id)
             ?: return RemoteCommandOutcome(false, "TRACK_UNAVAILABLE")
 
         val activePlayer = player
@@ -206,7 +209,7 @@ class SanctumPlaybackService : MediaSessionService() {
             return RemoteCommandOutcome(false, "PLAYER_BUSY")
         }
 
-        val album = repository.getAlbum(albumId)
+        val album = repository.getAlbumByCloudId(albumId)
             ?: return RemoteCommandOutcome(false, "ALBUM_NOT_FOUND")
 
         val playable = mutableListOf<Pair<Track, MediaItem>>()
@@ -224,7 +227,7 @@ class SanctumPlaybackService : MediaSessionService() {
 
         albumTrackIds = playable.map { it.first.id }
         albumIndex = 0
-        currentAlbumId = album.id
+        currentAlbumId = albumId
         currentAlbumName = album.name
         currentTrackTitle = playable.first().first.title
         currentIsAlbum = true
