@@ -21,10 +21,6 @@ import com.smartchanting.tab.data.sync.IncomingLyricsTransferCoordinator
 import com.smartchanting.tab.data.sync.IncomingMediaTransferCoordinator
 import com.smartchanting.tab.media.library.MediaLibraryRepository
 import com.smartchanting.tab.media.metadata.MediaMetadataReader
-import com.smartchanting.tab.data.repository.LocalSyncOutboxRepository
-import com.smartchanting.tab.media.storage.HashingService
-import com.smartchanting.tab.media.storage.MediaStorageManager
-import com.smartchanting.tab.media.id.UuidV4IdGenerator
 
 class SmartChantingApp : Application() {
 

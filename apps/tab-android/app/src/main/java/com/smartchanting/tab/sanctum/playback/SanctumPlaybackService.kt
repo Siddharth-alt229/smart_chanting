@@ -11,7 +11,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.smartchanting.tab.SmartChantingApp
-import com.smartchanting.tab.media.library.Album
 import com.smartchanting.tab.media.library.LocalMediaResult
 import com.smartchanting.tab.media.library.MediaLibraryRepository
 import com.smartchanting.tab.media.library.Track
@@ -20,16 +19,13 @@ import com.smartchanting.tab.remote.HubCommandMessage
 import com.smartchanting.tab.remote.RemoteCommandOutcome
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -68,7 +64,7 @@ class SanctumPlaybackService : MediaSessionService() {
             currentTrackTitle =
                 mediaItem?.mediaMetadata?.title?.toString()
 
-            if (currentIsAlbum) {
+            if (currentIsAlbum && mediaItem != null) {
                 val index = id?.let { albumTrackIds.indexOf(it) } ?: -1
 
                 if (index >= 0) {
