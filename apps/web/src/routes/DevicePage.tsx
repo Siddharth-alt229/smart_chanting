@@ -6,6 +6,9 @@ import { getDevicePermissions } from "../features/members/permissions";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { LoadingState } from "../components/LoadingState";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { sendPlaybackCommand } from "../lib/playbackCommands";
+import type { PlaybackCommand } from "../types/contracts";
+import { sendPlaybackCommand } from "../../lib/playbackCommands";
 import type {
   CreatedServiceTokenResponse,
   DeviceDetailResponse,
@@ -25,23 +28,90 @@ const ALL_SCOPES = ["status:read", "playback:control", "library:read"] as const;
 type TokenScope = (typeof ALL_SCOPES)[number];
 
 function normalizeStatusPayload(raw: unknown): DeviceStatusResponse {
-  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const obj = raw && typeof raw === "object"
+    ? raw as Record<string, unknown>
+    : {};
+
   const online = Boolean(obj.online);
   const locked = Boolean(obj.locked);
-  const volume = typeof obj.volume === "number" && Number.isFinite(obj.volume) ? obj.volume : null;
+
+  const player: PlayerSource =
+    obj.player === "sanctum" || obj.player === "external"
+      ? obj.player
+      : "none";
+
+  const volume =
+    typeof obj.volume === "number" && Number.isFinite(obj.volume)
+      ? obj.volume
+      : null;
+
+  const volumeStep =
+    typeof obj.volumeStep === "number" && Number.isFinite(obj.volumeStep)
+      ? obj.volumeStep
+      : null;
+
   const volumeSteps =
     typeof obj.volumeSteps === "number" && Number.isFinite(obj.volumeSteps)
       ? obj.volumeSteps
       : null;
-  const reportedAt = typeof obj.reportedAt === "string" ? obj.reportedAt : null;
+
+  const reportedAt =
+    typeof obj.reportedAt === "string" ? obj.reportedAt : null;
+
+  let playback: DeviceStatusResponse["playback"] = null;
+
+  if (player === "sanctum" && obj.playback && typeof obj.playback === "object") {
+    const p = obj.playback as Record<string, unknown>;
+
+    const valid =
+      (p.state === "playing" || p.state === "paused") &&
+      typeof p.trackId === "string" &&
+      typeof p.trackTitle === "string" &&
+      typeof p.isAlbum === "boolean" &&
+      typeof p.loop === "boolean" &&
+      typeof p.autoplay === "boolean" &&
+      typeof p.positionMs === "number" &&
+      Number.isFinite(p.positionMs) &&
+      typeof p.durationMs === "number" &&
+      Number.isFinite(p.durationMs);
+
+    if (valid) {
+      playback = {
+        state: p.state,
+        trackId: p.trackId,
+        trackTitle: p.trackTitle,
+        isAlbum: p.isAlbum,
+        albumId: typeof p.albumId === "string" ? p.albumId : null,
+        albumName: typeof p.albumName === "string" ? p.albumName : null,
+        loop: p.loop,
+        autoplay: p.autoplay,
+        positionMs: Math.max(0, p.positionMs),
+        durationMs: Math.max(0, p.durationMs),
+      };
+    }
+  }
 
   return {
     online,
     locked,
+    player,
+    playback,
     volume,
+    volumeStep,
     volumeSteps,
     reportedAt,
   };
+}
+
+function formatPlaybackTime(milliseconds: number): string {
+  const totalSeconds = Math.floor(milliseconds / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
+    : `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
 export const DevicePage: React.FC = () => {
@@ -70,6 +140,9 @@ export const DevicePage: React.FC = () => {
   const [sendingVolumeCmd, setSendingVolumeCmd] = useState<boolean>(false);
   const [volumeError, setVolumeError] = useState<unknown>(null);
   const [volumeFeedback, setVolumeFeedback] = useState<string | null>(null);
+  const [sendingPlaybackCommand, setSendingPlaybackCommand] = useState(false);
+  const [playbackError, setPlaybackError] = useState<unknown>(null);
+  const [playbackFeedback, setPlaybackFeedback] = useState<string | null>(null);
 
   const isDraggingRef = useRef<boolean>(false);
   const pollInFlightRef = useRef<boolean>(false);
@@ -108,6 +181,8 @@ export const DevicePage: React.FC = () => {
   const [tokenToRevoke, setTokenToRevoke] = useState<ServiceTokenPublicDTO | null>(null);
   const [revokingToken, setRevokingToken] = useState(false);
 
+  const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
+
   const applyStatusSnapshot = useCallback((normalized: DeviceStatusResponse) => {
     if (typeof normalized.volume === "number" && Number.isFinite(normalized.volume)) {
       setLastKnownVolume(normalized.volume);
@@ -119,20 +194,19 @@ export const DevicePage: React.FC = () => {
       latestCommandAppliedAtRef.current > 0 &&
       reportedMs < latestCommandAppliedAtRef.current;
 
-    if (isStalePoll) {
-      setTabletStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              online: normalized.online,
-              locked: normalized.locked,
-              volumeSteps: normalized.volumeSteps,
-              reportedAt: normalized.reportedAt,
-            }
-          : normalized,
-      );
-      return;
-    }
+      if (isStalePoll) {
+        setTabletStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                online: normalized.online,
+                locked: normalized.locked,
+                reportedAt: normalized.reportedAt,
+              }
+            : normalized,
+        );
+        return;
+      }
 
     setTabletStatus(normalized);
     if (
@@ -263,6 +337,37 @@ export const DevicePage: React.FC = () => {
     },
     [deviceId, fetchTabletStatus],
   );
+
+  const sendPlayerCommand = useCallback(
+  async (command: PlaybackCommand) => {
+    if (!deviceId) return;
+
+    setSendingPlaybackCommand(true);
+    setPlaybackError(null);
+    setPlaybackFeedback(null);
+
+    try {
+      const result = await sendPlaybackCommand(deviceId, command);
+
+      if (typeof result.seq === "number" &&
+          result.seq > latestCommandSeqRef.current) {
+        latestCommandSeqRef.current = result.seq;
+      }
+
+      latestCommandAppliedAtRef.current = Date.now();
+
+      setPlaybackFeedback("Command applied.");
+
+      await fetchTabletStatus({ ignoreStaleGuard: true });
+    } catch (err) {
+      setPlaybackError(err);
+      await fetchTabletStatus({ ignoreStaleGuard: true });
+    } finally {
+      setSendingPlaybackCommand(false);
+    }
+  },
+  [deviceId, fetchTabletStatus],
+);
 
   const commitSliderVolume = useCallback(
     (levelToSend: number) => {
@@ -604,6 +709,27 @@ export const DevicePage: React.FC = () => {
     }
   };
 
+  const playTrackOnTablet = async (track: DeviceTrack) => {
+  if (!deviceId) return;
+
+  setPlayingTrackId(track.id);
+  setActionError(null);
+  setStatusMessage("");
+
+  try {
+    await sendPlaybackCommand(deviceId, {
+      type: "playTrack",
+      args: { trackId: track.id },
+    });
+
+    setStatusMessage(`Playing "${track.title}" on tablet.`);
+  } catch (error) {
+    setActionError(error);
+  } finally {
+    setPlayingTrackId(null);
+  }
+};
+
   if (loading) {
     return <LoadingState label="Loading device details..." />;
   }
@@ -641,6 +767,17 @@ export const DevicePage: React.FC = () => {
   const displayedVolume =
     typeof tabletStatus?.volume === "number" ? tabletStatus.volume : lastKnownVolume;
   const volumeControlsDisabled = !isTabletOnline || sendingVolumeCmd;
+  const currentPlayback = tabletStatus?.playback ?? null;
+const isSanctumActive = tabletStatus?.player === "sanctum";
+
+const playbackControlsDisabled =
+  !isTabletOnline ||
+  !isSanctumActive ||
+  !currentPlayback ||
+  sendingPlaybackCommand;
+
+const albumControlsDisabled =
+  playbackControlsDisabled || !currentPlayback?.isAlbum;
 
   return (
     <section className="sc-section">

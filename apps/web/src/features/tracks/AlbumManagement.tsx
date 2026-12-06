@@ -1,7 +1,7 @@
-
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { ApiError } from "../../lib/apiErrors";
+import { sendPlaybackCommand } from "../../lib/playbackCommands";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import type {
@@ -91,6 +91,8 @@ export const AlbumManagement: React.FC<AlbumManagementProps> = ({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [status, setStatus] = useState("");
+  const [playingAlbumId, setPlayingAlbumId] = useState<string | null>(null);
+  const [playbackError, setPlaybackError] = useState<unknown>(null);
 
   const [selectedAlbumId, setSelectedAlbumId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
@@ -502,6 +504,7 @@ export const AlbumManagement: React.FC<AlbumManagementProps> = ({
         </div>
 
         <ErrorMessage error={error} />
+        <ErrorMessage error={playbackError} context="album_playback" />
         {status && (
           <div className="sc-alert sc-alert-success" role="status">
             {status}
@@ -707,13 +710,24 @@ export const AlbumManagement: React.FC<AlbumManagementProps> = ({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  className="sc-btn sc-btn-secondary sc-btn-sm"
-                  onClick={() => openAlbum(album)}
-                >
-                  View album
-                </button>
+                <div className="sc-actions-row">
+                  <button
+                    type="button"
+                    className="sc-btn sc-btn-primary sc-btn-sm"
+                    disabled={playingAlbumId !== null || album.track_ids.length === 0}
+                    onClick={() => void playAlbumOnTablet(album)}
+                  >
+                    {playingAlbumId === album.id ? "Sending…" : "Play on tablet"}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="sc-btn sc-btn-secondary sc-btn-sm"
+                    onClick={() => openAlbum(album)}
+                  >
+                    View album
+                  </button>
+                </div>
               </article>
             ))}
           </div>

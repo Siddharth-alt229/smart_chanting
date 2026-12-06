@@ -190,10 +190,28 @@ export interface CreatedServiceTokenResponse {
   expires_at: string | null;
 }
 
+export type PlayerSource = "none" | "external" | "sanctum";
+
+export interface PlaybackSnapshot {
+  state: "playing" | "paused";
+  trackId: string;
+  trackTitle: string;
+  isAlbum: boolean;
+  albumId: string | null;
+  albumName: string | null;
+  loop: boolean;
+  autoplay: boolean;
+  positionMs: number;
+  durationMs: number;
+}
+
 export interface DeviceStatusResponse {
   online: boolean;
   locked: boolean;
+  player: PlayerSource;
+  playback: PlaybackSnapshot | null;
   volume: number | null;
+  volumeStep: number | null;
   volumeSteps: number | null;
   reportedAt: string | null;
 }
@@ -217,6 +235,26 @@ export interface VolumeCommandResponse {
   seq: number;
   ok: boolean;
   volume: number | null;
+}
+
+export type PlaybackCommand =
+  | { type: "playTrack"; args: { trackId: string } }
+  | { type: "playAlbum"; args: { albumId: string } }
+  | { type: "setLoop"; args: { enabled: boolean } }
+  | { type: "setAutoplay"; args: { enabled: boolean } }
+  | { type: "play"; args: Record<string, never> }
+  | { type: "pause"; args: Record<string, never> }
+  | { type: "seekBy"; args: { seconds: number } }
+  | { type: "skipPrevious"; args: Record<string, never> }
+  | { type: "skipNext"; args: Record<string, never> };
+
+export interface PlaybackCommandResponse {
+  commandId: string;
+  seq: number;
+  ok: boolean;
+  reason?: string;
+  volume?: number | null;
+  volumeStep?: number | null;
 }
 
 export interface TrackLyricsItem {
