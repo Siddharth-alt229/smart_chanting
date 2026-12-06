@@ -246,6 +246,30 @@ export interface DeviceTracksResponse {
   tracks: DeviceTrack[];
 }
 
+export interface DeviceAlbum {
+  id: string;
+  name: string;
+  description: string;
+  media_type: "audio" | "video";
+  track_ids: string[];
+  revision: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface DeviceAlbumsResponse {
+  albums: DeviceAlbum[];
+}
+
+export interface AlbumMutationResponse {
+  id: string;
+  name: string;
+  description: string;
+  media_type: "audio" | "video";
+  track_ids: string[];
+  revision: number;
+}
+
 export interface TrackLyricsDownloadResponse {
   filename: string;
   url: string;

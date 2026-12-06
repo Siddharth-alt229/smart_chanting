@@ -6,6 +6,7 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { LoadingState } from "../../components/LoadingState";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CreateTrackDialog } from "./CreateTrackDialog";
+import { AlbumManagement } from "./AlbumManagement";
 import type {
   DeviceDetailResponse,
   DeviceTrack,
@@ -112,6 +113,8 @@ export const TrackLibraryPage: React.FC = () => {
   const [uploadProgress, setUploadProgress] = useState("");
   const [lyricsError, setLyricsError] = useState<unknown>(null);
   const [creatingTrack, setCreatingTrack] = useState(false);
+
+  const [libraryTab, setLibraryTab] = useState<"tracks" | "albums">("tracks");
 
   const canEdit = isAdminRole(device?.role);
 
@@ -705,6 +708,28 @@ export const TrackLibraryPage: React.FC = () => {
           {statusMessage}
         </div>
       )}
+
+      <div className="sc-actions-row" role="tablist" aria-label="Library sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={libraryTab === "tracks"}
+          className={`sc-btn ${libraryTab === "tracks" ? "sc-btn-primary" : "sc-btn-secondary"}`}
+          onClick={() => setLibraryTab("tracks")}
+        >
+          Tracks
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={libraryTab === "albums"}
+          className={`sc-btn ${libraryTab === "albums" ? "sc-btn-primary" : "sc-btn-secondary"}`}
+          onClick={() => setLibraryTab("albums")}
+        >
+          Albums
+        </button>
+      </div>
 
       <div className="sc-card">
         <div className="sc-track-toolbar">
