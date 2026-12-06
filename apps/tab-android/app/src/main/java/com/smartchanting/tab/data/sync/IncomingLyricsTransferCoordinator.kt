@@ -159,17 +159,108 @@ class IncomingLyricsTransferCoordinator(
         val track = dao.getTrackByCloudId(cloudTrackId)
             ?: return
 
-        if (track.deletedAt != null) return
+        // Persist the tombstone first. Do not return early for an existing
+        // tombstone: the previous filesystem cleanup may have been deferred.
+        if (track.deletedAt == null) {
+            val now = Instant.now().toString()
 
+            dao.updateTrack(
+                track.copy(
+                    deletedAt = now,
+                    state = "pending_delete",
+                    localState = "pending_delete",
+                    updatedAt = now
+                )
+            )
+        }
+
+        dao.removeTrackFromAllAlbums(track.id)
+
+        // A missing/unavailable SD card is not a reason to lose the deletion.
+        // The pending_delete row will be retried during subsequent sync cycles.
+        cleanupLocalFilesForDeletedTrack(track.id)
+    }
+
+    /**
+     * Retry local filesystem cleanup for every cloud-deleted track whose
+     * local_state is still pending_delete.
+     *
+     * The Room tombstone is deliberately retained after file deletion so that
+     * the track cannot reappear as an active local item.
+     */
+    suspend fun recoverPendingLocalDeletions(): List<String> {
+        val errors = mutableListOf<String>()
+
+        for (track in dao.getTracksPendingLocalDeletion()) {
+            try {
+                cleanupLocalFilesForDeletedTrack(track.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                errors += "${track.id}: ${
+                    error.message ?: "Local deletion cleanup failed"
+                }"
+            }
+        }
+
+        return errors
+    }
+
+    /**
+     * Deletes the track's complete local directory (audio, lyrics and metadata).
+     *
+     * Returns false when removable storage is unavailable or deletion fails.
+     * In either case the pending_delete state is retained for a later retry.
+     */
+    private suspend fun cleanupLocalFilesForDeletedTrack(
+        trackId: String
+    ): Boolean {
+        val track = dao.getTrackById(trackId) ?: return true
+
+        if (track.deletedAt == null) return false
+
+        val storage = storageManager.checkStorageAvailability()
+
+        if (storage !is StorageAvailability.Available) {
+            return false
+        }
+
+        val libraryRoot = storage.libraryRootDir.canonicalFile
+        val trackDirectory = storageManager
+            .trackDirectory(storage.libraryRootDir, trackId)
+            .canonicalFile
+
+        // Track directories must be direct children of the library root.
+        // This prevents a malformed local ID from deleting outside the library.
+        require(trackDirectory.parentFile == libraryRoot) {
+            "Refusing to delete a track directory outside the media library."
+        }
+
+        val deleted = !trackDirectory.exists() ||
+                trackDirectory.deleteRecursively()
+
+        if (!deleted) {
+            dao.updateTrack(
+                track.copy(
+                    localState = "pending_delete",
+                    lastError = "Could not delete local track directory."
+                )
+            )
+            return false
+        }
+
+        // Keep the tombstone, but record that its local files are gone.
         dao.updateTrack(
             track.copy(
-                deletedAt = Instant.now().toString(),
-                state = "pending_delete",
-                localState = "pending_delete"
+                localState = "not_downloaded",
+                localFilePath = null,
+                verifiedSha256 = null,
+                verifiedSizeBytes = null,
+                lastError = null
             )
         )
 
-        dao.removeTrackFromAllAlbums(track.id)
+        return true
     }
 
     suspend fun onTrackUpdate(

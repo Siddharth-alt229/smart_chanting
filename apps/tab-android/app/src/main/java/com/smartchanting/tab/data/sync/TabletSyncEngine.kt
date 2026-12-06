@@ -220,6 +220,17 @@ class TabletSyncEngine(
                     preparationErrors +=
                         "Cloud pull: ${e.message ?: "Incoming sync failed"}"
                 }
+                try {
+                    preparationErrors +=
+                        incomingLyricsCoordinator.recoverPendingLocalDeletions()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    preparationErrors +=
+                        "Local deletion cleanup: ${
+                            e.message ?: "Pending deletion recovery failed"
+                        }"
+                }
 
 
                 try {

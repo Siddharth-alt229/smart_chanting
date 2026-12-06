@@ -595,6 +595,16 @@ interface MediaDao {
     @Query("SELECT * FROM tracks WHERE _id = :trackId LIMIT 1")
     suspend fun getTrackById(trackId: String): TrackEntity?
 
+    @Query(
+        """
+    SELECT * FROM tracks
+    WHERE deleted_at IS NOT NULL
+      AND local_state = 'pending_delete'
+    ORDER BY updated_at ASC
+    """
+    )
+    suspend fun getTracksPendingLocalDeletion(): List<TrackEntity>
+
     @Query("SELECT * FROM tracks WHERE sha256 = :sha256 AND deleted_at IS NULL")
     suspend fun findActiveTracksBySha256(sha256: String): List<TrackEntity>
 
