@@ -225,6 +225,25 @@ export const AlbumManagement: React.FC<AlbumManagementProps> = ({
     setOrderedTrackIds([...album.track_ids]);
   };
 
+const playAlbumOnTablet = async (album: DeviceAlbum) => {
+  setPlayingAlbumId(album.id);
+  setPlaybackError(null);
+  setStatus("");
+
+  try {
+    await sendPlaybackCommand(deviceId, {
+      type: "playAlbum",
+      args: { albumId: album.id },
+    });
+
+    setStatus(`Playing "${album.name}" on tablet.`);
+  } catch (error) {
+    setPlaybackError(error);
+  } finally {
+    setPlayingAlbumId(null);
+  }
+};
+
   const closeAlbum = () => {
     setSelectedAlbumId(null);
     setError(null);
