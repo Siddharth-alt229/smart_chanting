@@ -85,6 +85,18 @@ fun LauncherScreen(
         return
     }
 
+    if (sanctumOpen) {
+        BackHandler(enabled = true) {
+            sanctumOpen = false
+        }
+
+        SanctumScreen(
+            session = session,
+            onBack = { sanctumOpen = false }
+        )
+        return
+    }
+
     if (activePlaceholder != null) {
         val placeholder = activePlaceholder!!
         BackHandler(enabled = true) {
@@ -218,13 +230,16 @@ fun LauncherScreen(
             items(tiles, key = { it.spec.id }) { tile ->
                 val isPlaceholder = tile.spec is LauncherTileSpec.Placeholder
                 val isFileManager = tile.spec is LauncherTileSpec.FileManager
-                val clickable = isPlaceholder || isFileManager || tile.isInstalled
+                val isSanctum = tile.spec is LauncherTileSpec.Sanctum
+
+                val clickable = isPlaceholder || isFileManager || isSanctum || tile.isInstalled
 
                 Surface(
                     onClick = {
                         when (tile.spec) {
                             is LauncherTileSpec.Placeholder -> activePlaceholder = tile.spec
                             is LauncherTileSpec.FileManager -> fileManagerOpen = true
+                            LauncherTileSpec.Sanctum -> sanctumOpen = true
                             else -> if (tile.isInstalled) onLaunchTile(tile)
                         }
                     },

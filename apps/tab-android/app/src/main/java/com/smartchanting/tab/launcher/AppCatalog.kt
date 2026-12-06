@@ -84,11 +84,7 @@ object AppCatalog {
             title = "Google Home",
             packageName = "com.google.android.apps.chromecast.app"
         ),
-        LauncherTileSpec.Sanctum(
-            id = "sanctum",
-            title = "Sanctum",
-            statusLabel = "Coming soon"
-        ),
+        LauncherTileSpec.Sanctum,
         LauncherTileSpec.FileManager
     )
 

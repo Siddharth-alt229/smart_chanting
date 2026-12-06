@@ -49,7 +49,7 @@ class AppCatalogTest {
         assertEquals("Not installed", spotify.badgeText)
 
         val sanctum = resolved.first { it.spec.id == "sanctum" }
-        assertEquals("Coming soon", sanctum.badgeText)
+        assertEquals("Media Player", sanctum.badgeText)
     }
 
     @Test
