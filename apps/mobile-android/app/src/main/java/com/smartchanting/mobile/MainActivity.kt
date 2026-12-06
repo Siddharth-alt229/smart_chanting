@@ -42,6 +42,13 @@ class MainActivity : ComponentActivity() {
                 var screen by remember { mutableStateOf(Screen.HOME) }
                 var selectedDeviceId by remember { mutableStateOf<String?>(null) }
 
+                LaunchedEffect(state.user?.id) {
+                    if (state.user != null) {
+                        screen = Screen.HOME
+                        selectedDeviceId = null
+                    }
+                }
+
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -152,6 +159,7 @@ private fun CenterLoading() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Page(
     title: String,
@@ -558,10 +566,20 @@ private fun DeviceDetailScreen(
             )
             Button(
                 onClick = { onRename(name.trim()) },
-                enabled = !busy && name.isNotBlank() && name.trim() != device.deviceName,
+                enabled = !busy &&
+                        device.role == "root_admin" &&
+                        name.isNotBlank() &&
+                        name.trim() != device.deviceName,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Save device name")
+            }
+
+            if (device.role != "root_admin") {
+                Text(
+                    "Only a root administrator can rename this device.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             HorizontalDivider()
