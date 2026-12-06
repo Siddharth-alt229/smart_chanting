@@ -4,6 +4,7 @@ package com.smartchanting.tab.data.sync
 import com.smartchanting.tab.data.AuthRepository
 import com.smartchanting.tab.data.RefreshOutcome
 import com.smartchanting.tab.data.database.MediaDao
+import com.smartchanting.tab.data.database.AlbumEntity
 import com.smartchanting.tab.data.database.SyncOperationEntity
 import com.smartchanting.tab.data.repository.SyncOutboxSink
 import kotlinx.coroutines.Dispatchers
@@ -154,7 +155,10 @@ class TabletSyncEngine(
             } ?: emptyList()
         }
 
-        val deviceId = existing?.deviceId
+        val deviceId = payload["device_id"]
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?: existing?.deviceId
             ?: dao.getAnyDeviceId()
             ?: error(
                 "Cannot apply cloud album $cloudAlbumId: " +

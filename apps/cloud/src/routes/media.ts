@@ -781,6 +781,7 @@ export function createMediaRouter(config: AppConfig): Router {
             "album.create",
             String(album._id),
             {
+              device_id: deviceId,
               name: album.name,
               description: album.description,
               media_type: album.media_type,
@@ -788,6 +789,7 @@ export function createMediaRouter(config: AppConfig): Router {
               revision: album.revision,
             },
             session,
+            req.header("X-Sync-Origin") === "tab" ? "tab" : "web",
           );
 
           responseBody = originalResponse;
@@ -953,8 +955,13 @@ export function createMediaRouter(config: AppConfig): Router {
             actorUserId,
             "album.update",
             albumId,
-            { ...payload, revision: album.revision },
+            {
+              device_id: deviceId,
+              ...payload,
+              revision: album.revision,
+            },
             session,
+            req.header("X-Sync-Origin") === "tab" ? "tab" : "web",
           );
         });
       } finally {
@@ -1022,10 +1029,12 @@ export function createMediaRouter(config: AppConfig): Router {
             "album.delete",
             albumId,
             {
+              device_id: deviceId,
               deleted_at: now.toISOString(),
               revision: album.revision,
             },
             session,
+            req.header("X-Sync-Origin") === "tab" ? "tab" : "web",
           );
         });
       } finally {
