@@ -677,7 +677,7 @@ export const TrackLibraryPage: React.FC = () => {
           </p>
         </div>
         <div className="sc-actions-row">
-          {canEdit && (
+          {libraryTab === "tracks" && canEdit && (
             <button
               type="button"
               className="sc-btn sc-btn-primary"
