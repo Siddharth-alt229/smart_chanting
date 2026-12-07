@@ -5,6 +5,11 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.security.MessageDigest
 
 class AuthRepository(
     private val api: ApiClient,
@@ -256,6 +261,193 @@ class AuthRepository(
             token = token
         )
     }
+
+
+    suspend fun updateTrackLyrics(
+        deviceId: String,
+        trackId: String,
+        entries: List<LyricsDraft>
+    ) {
+        require(entries.size <= 3) {
+            "A track can have at most three lyrics files."
+        }
+
+        require(entries.map { it.lang.lowercase() }.distinct().size == entries.size) {
+            "Each lyrics file must use a different language."
+        }
+
+        require(entries.map { it.filename.lowercase() }.distinct().size == entries.size) {
+            "Lyrics filenames must be unique."
+        }
+
+        val languagePattern = Regex("^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$")
+        val filenamePattern = Regex("^[A-Za-z0-9][A-Za-z0-9 _.-]*\\.(txt|md)$", RegexOption.IGNORE_CASE)
+
+        entries.forEach {
+            require(languagePattern.matches(it.lang)) {
+                "Invalid language code: ${it.lang}"
+            }
+            require(filenamePattern.matches(it.filename) && !it.filename.contains("..")) {
+                "Invalid lyrics filename: ${it.filename}"
+            }
+        }
+
+        val token = requireAccessToken()
+        val existingTrack = loadTracks(deviceId).firstOrNull { it.id == trackId }
+            ?: error("Track not found.")
+
+        require(existingTrack.mediaType == "audio") {
+            "Lyrics can only be added to audio tracks."
+        }
+
+        val prepared = entries.map { entry ->
+            val hash = entry.content?.let { bytes ->
+                MessageDigest.getInstance("SHA-256")
+                    .digest(bytes)
+                    .joinToString("") { "%02x".format(it) }
+            } ?: entry.sha256
+
+            if (entry.content != null) {
+                require(entry.content.isNotEmpty()) { "Lyrics files cannot be empty." }
+                require(entry.content.size <= 9 * 1024 * 1024) {
+                    "Each lyrics file must be at most 9 MiB."
+                }
+            }
+
+            entry.copy(sha256 = hash)
+        }
+
+        // Reuse existing cloud assets whenever their content hash is unchanged.
+        val uploads = prepared.filter { entry ->
+            entry.content != null &&
+                    existingTrack.lyrics.none {
+                        it.sha256.equals(entry.sha256, ignoreCase = true)
+                    }
+        }
+
+        var transferId: String? = null
+
+        try {
+            if (uploads.isNotEmpty()) {
+                val created = api.post<CreateTransferResponse>(
+                    "/devices/$deviceId/tracks/$trackId/lyrics-transfers",
+                    buildJsonObject {
+                        put("files", buildJsonArray {
+                            uploads.forEach { entry ->
+                                put(buildJsonObject {
+                                    put("lang", entry.lang)
+                                    put("filename", entry.filename)
+                                    put("size_bytes", entry.content!!.size)
+                                    put("sha256", entry.sha256)
+                                })
+                            }
+                        })
+                    },
+                    token
+                )
+
+                transferId = created.transferId
+
+                val parts = uploads.map { entry ->
+                    TransferPartDescriptor(
+                        fileName = entry.filename,
+                        n = 0,
+                        sizeBytes = entry.content!!.size.toLong(),
+                        sha256 = entry.sha256
+                    )
+                }
+
+                val signatures = api.post<TransferPartsResponse>(
+                    "/devices/$deviceId/transfers/$transferId/parts",
+                    api.json.encodeToJsonElement(TransferPartsRequest(parts)),
+                    token
+                ).uploads
+
+                require(signatures.size == uploads.size) {
+                    "The server returned an incomplete set of upload signatures."
+                }
+
+                for (entry in uploads) {
+                    val signature = signatures.firstOrNull {
+                        it.fileName == entry.filename && it.n == 0
+                    } ?: error("Missing upload signature for ${entry.filename}.")
+
+                    require(signature.resourceType == "raw")
+                    require(signature.cloudName.matches(Regex("[A-Za-z0-9_-]+")))
+
+                    val body = MultipartBody.Builder()
+                        .setType(MultipartBody.FORM)
+                        .addFormDataPart(
+                            "file",
+                            entry.filename,
+                            entry.content!!.toRequestBody(
+                                "application/octet-stream".toMediaType()
+                            )
+                        )
+                        .addFormDataPart("api_key", signature.apiKey)
+                        .addFormDataPart("timestamp", signature.timestamp.toString())
+                        .addFormDataPart("signature", signature.signature)
+                        .addFormDataPart("public_id", signature.publicId)
+                        .addFormDataPart("type", signature.type)
+                        .build()
+
+                    val request = Request.Builder()
+                        .url(
+                            "https://api.cloudinary.com/v1_1/" +
+                                    "${signature.cloudName}/raw/upload"
+                        )
+                        .post(body)
+                        .build()
+
+                    api.client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException(
+                                "Lyrics upload failed for ${entry.filename} (${response.code})."
+                            )
+                        }
+                    }
+                }
+
+                api.post<JsonObject>(
+                    "/devices/$deviceId/transfers/$transferId/complete",
+                    buildJsonObject {},
+                    token
+                )
+            }
+
+            val updateBody = buildJsonObject {
+                put("lyrics", buildJsonArray {
+                    prepared.forEach { entry ->
+                        put(buildJsonObject {
+                            put("lang", entry.lang.lowercase())
+                            put("filename", entry.filename)
+                            put("sha256", entry.sha256)
+                        })
+                    }
+                })
+
+                transferId?.let { put("transfer_id", it) }
+            }
+
+            api.patch<JsonObject>(
+                "/devices/$deviceId/tracks/$trackId",
+                updateBody,
+                token
+            )
+        } catch (error: Exception) {
+            // An unapplied transfer is safe to cancel.
+            transferId?.let { id ->
+                runCatching {
+                    api.delete<JsonObject>(
+                        "/devices/$deviceId/transfers/$id",
+                        token = token
+                    )
+                }
+            }
+            throw error
+        }
+    }
+
 
     suspend fun createAlbum(
         deviceId: String,

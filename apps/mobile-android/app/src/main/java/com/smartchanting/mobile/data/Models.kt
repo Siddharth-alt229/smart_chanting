@@ -186,6 +186,13 @@ data class TrackLyric(
     val sha256: String
 )
 
+data class LyricsDraft(
+    val lang: String,
+    val filename: String,
+    val sha256: String,
+    val content: ByteArray? = null
+)
+
 @Serializable
 data class TracksResponse(
     val tracks: List<MediaTrack>

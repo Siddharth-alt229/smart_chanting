@@ -1,4 +1,3 @@
-
 package com.smartchanting.mobile.ui
 
 import android.content.Context
@@ -26,6 +25,7 @@ import com.smartchanting.mobile.data.MediaAlbum
 import com.smartchanting.mobile.data.DeviceMember
 import com.smartchanting.mobile.data.DeviceInvite
 import com.smartchanting.mobile.data.PlaybackSnapshot
+import com.smartchanting.mobile.data.LyricsDraft
 
 data class CompanionUiState(
     val restoring: Boolean = true,
@@ -357,6 +357,20 @@ class CompanionViewModel(context: Context) : Closeable {
                 tracks = repository.loadTracks(deviceId)
             )
         }, "Track renamed.")
+    }
+
+    fun updateTrackLyrics(
+        deviceId: String,
+        trackId: String,
+        entries: List<LyricsDraft>
+    ) {
+        launchAction({
+            repository.updateTrackLyrics(deviceId, trackId, entries)
+
+            _state.value = _state.value.copy(
+                tracks = repository.loadTracks(deviceId)
+            )
+        }, "Lyrics updated.")
     }
 
     fun deleteTrack(deviceId: String, trackId: String) {

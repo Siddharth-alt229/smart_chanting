@@ -1,4 +1,3 @@
-
 package com.smartchanting.mobile
 
 import android.os.Bundle
@@ -21,6 +20,11 @@ import com.smartchanting.mobile.data.SessionItem
 import com.smartchanting.mobile.ui.CompanionViewModel
 import com.smartchanting.mobile.data.MediaTrack
 import com.smartchanting.mobile.data.MediaAlbum
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import android.provider.OpenableColumns
+import com.smartchanting.mobile.data.LyricsDraft
 
 private enum class Screen {
     HOME, ACCOUNT, DEVICES, SESSIONS, DEVICE_DETAIL, DEVICE_LIBRARY, INVITATIONS
@@ -103,6 +107,11 @@ class MainActivity : ComponentActivity() {
                                     onBack = { screen = Screen.DEVICE_DETAIL },
                                     onRefresh = {
                                         selectedDeviceId?.let(controller::loadLibrary)
+                                    },
+                                    onUpdateLyrics = { trackId, entries ->
+                                        selectedDeviceId?.let {
+                                            controller.updateTrackLyrics(it, trackId, entries)
+                                        }
                                     },
                                     onRenameTrack = { trackId, title ->
                                         selectedDeviceId?.let {
@@ -687,7 +696,8 @@ private fun LibraryScreen(
     onDeleteTrack: (String) -> Unit,
     onCreateAlbum: (String, String, String, List<String>) -> Unit,
     onUpdateAlbum: (String, String, String, List<String>) -> Unit,
-    onDeleteAlbum: (String) -> Unit
+    onDeleteAlbum: (String) -> Unit,
+    onUpdateLyrics: (String, List<LyricsDraft>) -> Unit
 ) {
     val canManage = device?.role == "admin" ||
             device?.role == "root_admin"
@@ -697,6 +707,10 @@ private fun LibraryScreen(
     var deleteAlbumTarget by remember { mutableStateOf<MediaAlbum?>(null) }
     var editingAlbum by remember { mutableStateOf<MediaAlbum?>(null) }
     var showAlbumEditor by remember { mutableStateOf(false) }
+
+    var editingLyricsTrack by remember {
+        mutableStateOf<MediaTrack?>(null)
+    }
 
     var renameTitle by remember(renameTarget?.id) {
         mutableStateOf(renameTarget?.title.orEmpty())
@@ -791,6 +805,16 @@ private fun LibraryScreen(
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+
+                                if (track.mediaType == "audio") {
+                                    TextButton(
+                                        onClick = { editingLyricsTrack = track },
+                                        enabled = !busy
+                                    ) {
+                                        Text("Lyrics (${track.lyrics.size}/3)")
+                                    }
+                                }
+
                                 TextButton(
                                     onClick = {
                                         renameTitle = track.title
@@ -1043,6 +1067,7 @@ private fun LibraryScreen(
             }
         )
     }
+
 }
 
 @Composable
@@ -1252,6 +1277,214 @@ private fun AlbumEditorDialog(
         }
     )
 }
+
+
+@Composable
+private fun LyricsEditorDialog(
+    track: MediaTrack,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (List<LyricsDraft>) -> Unit
+) {
+    val context = LocalContext.current
+
+    var entries by remember(track.id) {
+        mutableStateOf(
+            track.lyrics.map {
+                LyricsDraft(it.lang, it.filename, it.sha256)
+            }
+        )
+    }
+
+    var language by remember(track.id) {
+        mutableStateOf("en")
+    }
+
+    var pickerError by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val filename = context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(0)
+                    } else null
+                } ?: uri.lastPathSegment ?: "lyrics.txt"
+
+                val bytes = context.contentResolver
+                    .openInputStream(uri)
+                    ?.use { it.readBytes() }
+                    ?: error("Unable to read the selected file.")
+
+                require(bytes.isNotEmpty()) { "The selected file is empty." }
+                require(bytes.size <= 9 * 1024 * 1024) {
+                    "Each lyrics file must be at most 9 MiB."
+                }
+
+                val cleanName = filename.replace(' ', '_')
+
+                require(
+                    Regex(
+                        "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.(txt|md)$",
+                        RegexOption.IGNORE_CASE
+                    ).matches(cleanName) && !cleanName.contains("..")
+                ) {
+                    "Choose a .txt or .md file with a valid filename."
+                }
+
+                require(
+                    Regex("^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$")
+                        .matches(language.trim())
+                ) {
+                    "Enter a valid language code, such as en or hi."
+                }
+
+                val updated = entries.filterNot {
+                    it.lang.equals(language.trim(), ignoreCase = true)
+                }
+
+                require(updated.size < 3) {
+                    "A track can have at most three languages."
+                }
+
+                require(updated.none {
+                    it.filename.equals(cleanName, ignoreCase = true)
+                }) {
+                    "Another language already uses this filename."
+                }
+
+                entries = updated + LyricsDraft(
+                    lang = language.trim(),
+                    filename = cleanName,
+                    sha256 = "",
+                    content = bytes
+                )
+
+                pickerError = null
+            } catch (error: Exception) {
+                pickerError = error.message ?: "Unable to add lyrics file."
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Lyrics — ${track.title}") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    "Manage up to three language files. Adding a file for an " +
+                            "existing language replaces that language's current file."
+                )
+
+                if (entries.isEmpty()) {
+                    Text("No lyrics files attached.")
+                }
+
+                entries.forEach { entry ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    entry.lang,
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    entry.filename,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    if (entry.content == null) "Stored in cloud"
+                                    else "New file — pending upload",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+
+                            TextButton(
+                                enabled = !busy,
+                                onClick = {
+                                    entries = entries.filterNot { it == entry }
+                                }
+                            ) {
+                                Text(
+                                    "Remove",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                OutlinedTextField(
+                    value = language,
+                    onValueChange = { language = it },
+                    label = { Text("Language code") },
+                    placeholder = { Text("en, hi, ta, etc.") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        picker.launch(arrayOf("*/*"))
+                    },
+                    enabled = !busy && entries.size < 3 ||
+                            (!busy && entries.any {
+                                it.lang.equals(language.trim(), true)
+                            }),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Choose lyrics file (.txt / .md)")
+                }
+
+                if (pickerError != null) {
+                    Text(
+                        pickerError!!,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && entries.size <= 3 &&
+                        entries.map { it.lang.lowercase() }.distinct().size == entries.size,
+                onClick = { onSave(entries) }
+            ) {
+                Text(if (busy) "Saving…" else "Save lyrics")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = onDismiss
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
 
 
 
