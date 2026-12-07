@@ -222,7 +222,6 @@ class MainActivity : ComponentActivity() {
                                     error = state.error,
                                     message = state.message,
                                     onBack = {
-                                        controller.loadDevices()
                                         screen = Screen.DEVICES
                                     },
                                     onRename = { name ->
@@ -742,7 +741,9 @@ private fun DevicesScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpen(device.deviceId) }
+                        .clickable(enabled = !loading) {
+                            onOpen(device.deviceId)
+                        }
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text(
