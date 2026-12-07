@@ -336,7 +336,7 @@ class AuthRepository(
                     buildJsonObject {
                         put("files", buildJsonArray {
                             uploads.forEach { entry ->
-                                put(buildJsonObject {
+                                add(buildJsonObject {
                                     put("lang", entry.lang)
                                     put("filename", entry.filename)
                                     put("size_bytes", entry.content!!.size)
@@ -422,7 +422,7 @@ class AuthRepository(
             val updateBody = buildJsonObject {
                 put("lyrics", buildJsonArray {
                     prepared.forEach { entry ->
-                        put(buildJsonObject {
+                        add(buildJsonObject {
                             put("lang", entry.lang.lowercase())
                             put("filename", entry.filename)
                             put("sha256", entry.sha256)
