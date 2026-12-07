@@ -28,7 +28,6 @@ import com.smartchanting.mobile.data.PlaybackSnapshot
 import com.smartchanting.mobile.data.LyricsDraft
 import com.smartchanting.mobile.data.ServiceTokenItem
 import com.smartchanting.mobile.data.CreatedServiceToken
-import android.content.Context
 import android.net.Uri
 
 data class CompanionUiState(
