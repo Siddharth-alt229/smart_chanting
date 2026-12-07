@@ -10,6 +10,8 @@ import okhttp3.MultipartBody
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class AuthRepository(
     private val api: ApiClient,
@@ -399,11 +401,13 @@ class AuthRepository(
                         .post(body)
                         .build()
 
-                    api.client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            throw IllegalStateException(
-                                "Lyrics upload failed for ${entry.filename} (${response.code})."
-                            )
+                    withContext(Dispatchers.IO) {
+                        api.client.newCall(request).execute().use { response ->
+                            if (!response.isSuccessful) {
+                                throw IllegalStateException(
+                                    "Lyrics upload failed for ${entry.filename} (${response.code})."
+                                )
+                            }
                         }
                     }
                 }

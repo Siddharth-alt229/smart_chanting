@@ -1067,7 +1067,19 @@ private fun LibraryScreen(
             }
         )
     }
-
+    editingLyricsTrack?.let { track ->
+        LyricsEditorDialog(
+            track = track,
+            busy = busy,
+            onDismiss = {
+                editingLyricsTrack = null
+            },
+            onSave = { entries ->
+                onUpdateLyrics(track.id, entries)
+                editingLyricsTrack = null
+            }
+        )
+    }
 }
 
 @Composable
