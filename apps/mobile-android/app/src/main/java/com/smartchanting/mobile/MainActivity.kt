@@ -29,6 +29,7 @@ import kotlinx.coroutines.delay
 import com.smartchanting.mobile.data.PlaybackSnapshot
 import com.smartchanting.mobile.data.ServiceTokenItem
 import com.smartchanting.mobile.data.CreatedServiceToken
+import android.net.Uri
 
 private enum class Screen {
     HOME, ACCOUNT, DEVICES, SESSIONS, DEVICE_DETAIL, DEVICE_LIBRARY, INVITATIONS
@@ -124,6 +125,16 @@ class MainActivity : ComponentActivity() {
                                     onBack = { screen = Screen.DEVICE_DETAIL },
                                     onRefresh = {
                                         selectedDeviceId?.let(controller::loadLibrary)
+                                    },
+                                    onUploadTrack = { uri, title ->
+                                        selectedDeviceId?.let {
+                                            controller.uploadTrack(
+                                                it,
+                                                this@MainActivity.applicationContext,
+                                                uri,
+                                                title
+                                            )
+                                        }
                                     },
                                     onUpdateLyrics = { trackId, entries ->
                                         selectedDeviceId?.let {
@@ -782,6 +793,7 @@ private fun LibraryScreen(
     message: String?,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onUploadTrack: (Uri, String) -> Unit,
     onPlayTrack: (String) -> Unit,
     onPlayAlbum: (String) -> Unit,
     onRenameTrack: (String, String) -> Unit,
@@ -793,6 +805,39 @@ private fun LibraryScreen(
 ) {
     val canManage = device?.role == "admin" ||
             device?.role == "root_admin"
+    val context = LocalContext.current
+
+    var pendingUploadUri by remember {
+        mutableStateOf<Uri?>(null)
+    }
+    var uploadTitle by remember {
+        mutableStateOf("")
+    }
+
+    val mediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingUploadUri = uri
+
+            val filename = context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) cursor.getString(index) else null
+                } else {
+                    null
+                }
+            }.orEmpty()
+
+            uploadTitle = filename.substringBeforeLast('.', filename)
+        }
+    }
 
     var renameTarget by remember { mutableStateOf<MediaTrack?>(null) }
     var deleteTrackTarget by remember { mutableStateOf<MediaTrack?>(null) }
@@ -854,10 +899,29 @@ private fun LibraryScreen(
 
         // ---------- Tracks ----------
 
-        Text(
-            "Tracks (${tracks.size})",
-            style = MaterialTheme.typography.titleLarge
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Tracks (${tracks.size})",
+                style = MaterialTheme.typography.titleLarge
+            )
+
+            if (canManage) {
+                TextButton(
+                    onClick = {
+                        mediaPicker.launch(
+                            arrayOf("audio/*", "video/mp4")
+                        )
+                    },
+                    enabled = !busy && !loading
+                ) {
+                    Text("＋ Add track")
+                }
+            }
+        }
 
         if (tracks.isEmpty()) {
             Text("No tracks in this device's cloud library.")
@@ -930,7 +994,7 @@ private fun LibraryScreen(
                                     enabled = !busy
                                 ) {
                                     Text(
-                                        "Delete",
+                                        "\uD83D\uDDD1",
                                         color = MaterialTheme.colorScheme.error
                                     )
                                 }
@@ -1182,6 +1246,64 @@ private fun LibraryScreen(
             onSave = { entries ->
                 onUpdateLyrics(track.id, entries)
                 editingLyricsTrack = null
+            }
+        )
+    }
+    pendingUploadUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!busy) {
+                    pendingUploadUri = null
+                    uploadTitle = ""
+                }
+            },
+            title = {
+                Text("Add track to cloud library")
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Enter a title for the selected media file.")
+
+                    OutlinedTextField(
+                        value = uploadTitle,
+                        onValueChange = { uploadTitle = it },
+                        label = { Text("Track title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text(
+                        "Supported formats: MP3, WAV and MP4. " +
+                                "Large files may take some time to upload.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && uploadTitle.isNotBlank(),
+                    onClick = {
+                        onUploadTrack(uri, uploadTitle.trim())
+                        pendingUploadUri = null
+                        uploadTitle = ""
+                    }
+                ) {
+                    Text("Upload")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        pendingUploadUri = null
+                        uploadTitle = ""
+                    }
+                ) {
+                    Text("Cancel")
+                }
             }
         )
     }

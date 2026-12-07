@@ -28,6 +28,8 @@ import com.smartchanting.mobile.data.PlaybackSnapshot
 import com.smartchanting.mobile.data.LyricsDraft
 import com.smartchanting.mobile.data.ServiceTokenItem
 import com.smartchanting.mobile.data.CreatedServiceToken
+import android.content.Context
+import android.net.Uri
 
 data class CompanionUiState(
     val restoring: Boolean = true,
@@ -379,6 +381,26 @@ class CompanionViewModel(context: Context) : Closeable {
                 tracks = repository.loadTracks(deviceId)
             )
         }, "Track renamed.")
+    }
+
+    fun uploadTrack(
+        deviceId: String,
+        context: Context,
+        uri: Uri,
+        title: String
+    ) {
+        launchAction({
+            repository.uploadNewTrack(
+                context = context,
+                deviceId = deviceId,
+                uri = uri,
+                title = title
+            )
+
+            _state.value = _state.value.copy(
+                tracks = repository.loadTracks(deviceId)
+            )
+        }, "Track uploaded successfully.")
     }
 
     fun updateTrackLyrics(

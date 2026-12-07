@@ -12,6 +12,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.media.MediaMetadataRetriever
+import java.io.InputStream
 
 class AuthRepository(
     private val api: ApiClient,
@@ -246,6 +251,270 @@ class AuthRepository(
         val token = requireAccessToken()
         return api.get<AlbumsResponse>("/devices/$deviceId/albums", token).albums
     }
+
+
+    suspend fun uploadNewTrack(
+        context: Context,
+        deviceId: String,
+        uri: Uri,
+        title: String
+    ) {
+        require(title.isNotBlank()) { "Track title cannot be empty." }
+
+        val resolver = context.contentResolver
+        val mimeType = resolver.getType(uri).orEmpty().lowercase()
+
+        val displayName: String
+        val fileSize: Long
+
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+            ?.use { cursor ->
+                require(cursor.moveToFirst()) { "Unable to read the selected file." }
+
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+
+                displayName = if (nameIndex >= 0) cursor.getString(nameIndex).orEmpty()
+                else "media"
+
+                fileSize = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                    cursor.getLong(sizeIndex)
+                } else {
+                    -1L
+                }
+            } ?: error("Unable to access the selected file.")
+
+        require(fileSize in 1..(2L * 1024 * 1024 * 1024)) {
+            "The media file must be between 1 byte and 2 GiB."
+        }
+
+        val extension = displayName.substringAfterLast('.', "").lowercase()
+        val mediaType: String
+        val format: String
+
+        when {
+            extension == "mp3" || mimeType == "audio/mpeg" -> {
+                mediaType = "audio"
+                format = "mp3"
+            }
+            extension == "wav" || mimeType in setOf("audio/wav", "audio/x-wav", "audio/wave") -> {
+                mediaType = "audio"
+                format = "wav"
+            }
+            extension == "mp4" || mimeType == "video/mp4" -> {
+                mediaType = "video"
+                format = "mp4"
+            }
+            else -> error("Only MP3, WAV, and MP4 files are supported.")
+        }
+
+        val mediaName = if (mediaType == "video") "video.mp4" else "audio.$format"
+        val partSize = 9 * 1024 * 1024
+        val partCount = ((fileSize + partSize - 1) / partSize).toInt()
+
+        require(partCount in 1..300) {
+            "This file requires too many upload chunks."
+        }
+
+        val durationMs = runCatching {
+            MediaMetadataRetriever().let { retriever ->
+                try {
+                    retriever.setDataSource(context, uri)
+                    retriever.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_DURATION
+                    )?.toLongOrNull() ?: 0L
+                } finally {
+                    retriever.release()
+                }
+            }
+        }.getOrDefault(0L).coerceAtLeast(0L)
+
+        // First pass: calculate the full-file hash and each chunk hash.
+        val wholeDigest = MessageDigest.getInstance("SHA-256")
+        val chunkHashes = mutableListOf<String>()
+
+        resolver.openInputStream(uri)?.use { input ->
+            var remaining = fileSize
+
+            while (remaining > 0) {
+                val count = minOf(partSize.toLong(), remaining).toInt()
+                val bytes = readExactly(input, count)
+
+                wholeDigest.update(bytes)
+
+                val chunkHash = MessageDigest.getInstance("SHA-256")
+                    .digest(bytes)
+                    .toHexString()
+
+                chunkHashes += chunkHash
+                remaining -= count
+            }
+        } ?: error("Unable to open the selected media file.")
+
+        val wholeHash = wholeDigest.digest().toHexString()
+
+        val token = requireAccessToken()
+        var transferId: String? = null
+        var trackId: String? = null
+        var completionAttempted = false
+
+        try {
+            val created = api.post<CreateTransferResponse>(
+                "/devices/$deviceId/transfers",
+                buildJsonObject {
+                    put("track", buildJsonObject {
+                        put("title", title.trim())
+                        put("voice_aliases", buildJsonArray {})
+                        put("media_type", mediaType)
+                        put("format", format)
+                        put("duration_ms", durationMs)
+                        put("size_bytes", fileSize)
+                        put("sha256", wholeHash)
+                        put("lyrics", buildJsonArray {})
+                    })
+
+                    put("files", buildJsonArray {
+                        add(buildJsonObject {
+                            put("name", mediaName)
+                            put("size_bytes", fileSize)
+                            put("sha256", wholeHash)
+                            put("part_count", partCount)
+                        })
+                    })
+                },
+                token
+            )
+
+            trackId = created.trackId
+            transferId = created.transferId
+
+            val descriptors = chunkHashes.mapIndexed { index, hash ->
+                TransferPartDescriptor(
+                    fileName = mediaName,
+                    n = index,
+                    sizeBytes = minOf(
+                        partSize.toLong(),
+                        fileSize - index.toLong() * partSize
+                    ),
+                    sha256 = hash
+                )
+            }
+
+            val signatures = api.post<TransferPartsResponse>(
+                "/devices/$deviceId/transfers/$transferId/parts",
+                api.json.encodeToJsonElement(
+                    TransferPartsRequest(descriptors)
+                ),
+                token
+            ).uploads
+
+            require(signatures.size == partCount) {
+                "The server returned an incomplete set of upload signatures."
+            }
+
+            // Second pass: upload one bounded chunk at a time.
+            resolver.openInputStream(uri)?.use { input ->
+                for (index in 0 until partCount) {
+                    val count = minOf(
+                        partSize.toLong(),
+                        fileSize - index.toLong() * partSize
+                    ).toInt()
+
+                    val bytes = readExactly(input, count)
+
+                    val signature = signatures.firstOrNull {
+                        it.fileName == mediaName && it.n == index
+                    } ?: error("Missing upload signature for chunk $index.")
+
+                    require(signature.resourceType == "raw")
+                    require(signature.cloudName.matches(Regex("[A-Za-z0-9_-]+")))
+
+                    val body = MultipartBody.Builder()
+                        .setType(MultipartBody.FORM)
+                        .addFormDataPart(
+                            "file",
+                            mediaName,
+                            bytes.toRequestBody(
+                                "application/octet-stream".toMediaType()
+                            )
+                        )
+                        .addFormDataPart("api_key", signature.apiKey)
+                        .addFormDataPart("timestamp", signature.timestamp.toString())
+                        .addFormDataPart("signature", signature.signature)
+                        .addFormDataPart("public_id", signature.publicId)
+                        .addFormDataPart("type", signature.type)
+                        .build()
+
+                    val request = Request.Builder()
+                        .url(
+                            "https://api.cloudinary.com/v1_1/" +
+                                    "${signature.cloudName}/raw/upload"
+                        )
+                        .post(body)
+                        .build()
+
+                    withContext(Dispatchers.IO) {
+                        api.client.newCall(request).execute().use { response ->
+                            if (!response.isSuccessful) {
+                                throw IllegalStateException(
+                                    "Upload failed for chunk ${index + 1} (${response.code})."
+                                )
+                            }
+                        }
+                    }
+                }
+            } ?: error("Unable to reopen the selected media file.")
+
+            completionAttempted = true
+
+            api.post<JsonObject>(
+                "/devices/$deviceId/transfers/$transferId/complete",
+                buildJsonObject {},
+                token
+            )
+        } catch (error: Exception) {
+            if (!completionAttempted) {
+                transferId?.let { id ->
+                    runCatching {
+                        api.delete<JsonObject>(
+                            "/devices/$deviceId/transfers/$id",
+                            token = token
+                        )
+                    }
+                }
+
+                trackId?.let { id ->
+                    runCatching {
+                        api.delete<JsonObject>(
+                            "/devices/$deviceId/tracks/$id",
+                            token = token
+                        )
+                    }
+                }
+            }
+
+            throw error
+        }
+    }
+
+    private fun readExactly(input: InputStream, size: Int): ByteArray {
+        val bytes = ByteArray(size)
+        var offset = 0
+
+        while (offset < size) {
+            val count = input.read(bytes, offset, size - offset)
+            if (count < 0) {
+                error("The selected file ended unexpectedly during upload.")
+            }
+            offset += count
+        }
+
+        return bytes
+    }
+
+    private fun ByteArray.toHexString(): String =
+        joinToString("") { "%02x".format(it) }
+
 
     suspend fun renameTrack(deviceId: String, trackId: String, title: String) {
         val token = requireAccessToken()
