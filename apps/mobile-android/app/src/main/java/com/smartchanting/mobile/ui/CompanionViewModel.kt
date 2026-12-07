@@ -28,6 +28,7 @@ import com.smartchanting.mobile.data.PlaybackSnapshot
 import com.smartchanting.mobile.data.LyricsDraft
 import com.smartchanting.mobile.data.ServiceTokenItem
 import com.smartchanting.mobile.data.CreatedServiceToken
+import kotlinx.coroutines.Job
 
 data class CompanionUiState(
     val restoring: Boolean = true,
@@ -64,6 +65,10 @@ class CompanionViewModel(context: Context) : Closeable {
     )
 
     private val _state = MutableStateFlow(CompanionUiState())
+
+    private var deviceLoadJob: Job? = null
+    private var loadingDeviceId: String? = null
+    private var deviceLoadGeneration = 0
     val state: StateFlow<CompanionUiState> = _state.asStateFlow()
 
     init {
@@ -207,11 +212,29 @@ class CompanionViewModel(context: Context) : Closeable {
     }
 
     fun loadDevice(deviceId: String) {
-        scope.launch {
+        // Ignore duplicate requests for the same device.
+        if (
+            loadingDeviceId == deviceId &&
+            deviceLoadJob?.isActive == true
+        ) {
+            return
+        }
+
+        // Cancel any older device-detail request.
+        deviceLoadJob?.cancel()
+
+        val generation = ++deviceLoadGeneration
+        loadingDeviceId = deviceId
+
+        deviceLoadJob = scope.launch {
+            val existingDevice = _state.value.selectedDevice
+
             _state.value = _state.value.copy(
                 busy = true,
                 error = null,
-                selectedDevice = null,
+                selectedDevice = existingDevice?.takeIf {
+                    it.id == deviceId
+                },
                 playbackStatus = null,
                 loadingPlayback = false,
                 serviceTokens = emptyList(),
@@ -221,21 +244,33 @@ class CompanionViewModel(context: Context) : Closeable {
             try {
                 val device = repository.loadDevice(deviceId)
 
+                // Ignore results from superseded requests.
+                if (generation != deviceLoadGeneration) {
+                    return@launch
+                }
+
                 _state.value = _state.value.copy(
                     busy = false,
                     selectedDevice = device
                 )
 
-                // Load membership only after the device role is known.
                 loadDeviceAccess(deviceId)
 
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _state.value = _state.value.copy(
-                    busy = false,
-                    error = error.message ?: "Unable to load device."
-                )
+                if (generation == deviceLoadGeneration) {
+                    _state.value = _state.value.copy(
+                        busy = false,
+                        error = error.message
+                            ?: "Unable to load device."
+                    )
+                }
+            } finally {
+                if (generation == deviceLoadGeneration) {
+                    loadingDeviceId = null
+                    deviceLoadJob = null
+                }
             }
         }
     }
