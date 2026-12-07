@@ -230,6 +230,9 @@ class MainActivity : ComponentActivity() {
                                             controller.renameDevice(it, name)
                                         }
                                     },
+                                    onRetryDevice = {
+                                        selectedDeviceId?.let(controller::loadDevice)
+                                    },
                                     onLibrary = {
                                         selectedDeviceId?.let {
                                             controller.loadLibrary(it)
@@ -1609,7 +1612,7 @@ private fun DeviceDetailScreen(
     members: List<com.smartchanting.mobile.data.DeviceMember>,
     invites: List<com.smartchanting.mobile.data.DeviceInvite>,
     loadingAccess: Boolean,
-    loadingDevice = state.loadingDevice,
+    loadingDevice: Boolean,
     busy: Boolean,
     error: String?,
     message: String?,
@@ -1624,6 +1627,7 @@ private fun DeviceDetailScreen(
     onRemoveMember: (String) -> Unit,
     playbackStatus: PlaybackSnapshot?,
     loadingPlayback: Boolean,
+    onRetryDevice: () -> Unit,
     serviceTokens: List<ServiceTokenItem>,
     revealedServiceToken: CreatedServiceToken?,
 
@@ -1698,14 +1702,8 @@ private fun DeviceDetailScreen(
             if (loadingDevice) {
                 CircularProgressIndicator()
             } else {
-                if (error != null) {
-                    ErrorText(error)
-                } else {
-                    Text("Unable to load device details.")
-                }
-
-                Button(onClick = onRefreshAccess) {
-                    Text("Refresh")
+                Button(onClick = onRetryDevice) {
+                    Text("Retry loading device")
                 }
             }
         } else {
