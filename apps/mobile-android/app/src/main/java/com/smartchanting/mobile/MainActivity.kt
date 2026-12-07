@@ -137,6 +137,16 @@ class MainActivity : ComponentActivity() {
                                         selectedDeviceId?.let {
                                             controller.deleteAlbum(it, albumId)
                                         }
+                                    },
+                                    onPlayTrack = { trackId ->
+                                        selectedDeviceId?.let {
+                                            controller.playTrack(it, trackId)
+                                        }
+                                    },
+                                    onPlayAlbum = { albumId ->
+                                        selectedDeviceId?.let {
+                                            controller.playAlbum(it, albumId)
+                                        }
                                     }
                                 )
 
@@ -692,6 +702,8 @@ private fun LibraryScreen(
     message: String?,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onPlayTrack: (String) -> Unit,
+    onPlayAlbum: (String) -> Unit,
     onRenameTrack: (String, String) -> Unit,
     onDeleteTrack: (String) -> Unit,
     onCreateAlbum: (String, String, String, List<String>) -> Unit,
@@ -801,11 +813,17 @@ private fun LibraryScreen(
                             )
                         }
 
-                        if (canManage) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TextButton(
+                                onClick = { onPlayTrack(track.id) },
+                                enabled = !busy
                             ) {
+                                Text("▶ Play")
+                            }
 
+                            if (canManage) {
                                 if (track.mediaType == "audio") {
                                     TextButton(
                                         onClick = { editingLyricsTrack = track },
@@ -913,25 +931,34 @@ private fun LibraryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 TextButton(
-                                    onClick = {
-                                        editingAlbum = album
-                                        showAlbumEditor = true
-                                    },
-                                    enabled = !busy
+                                    onClick = { onPlayAlbum(album.id) },
+                                    enabled = !busy && album.trackIds.isNotEmpty()
                                 ) {
-                                    Text("Edit")
+                                    Text("▶ Play")
                                 }
 
-                                TextButton(
-                                    onClick = {
-                                        deleteAlbumTarget = album
-                                    },
-                                    enabled = !busy
-                                ) {
-                                    Text(
-                                        "Delete",
-                                        color = MaterialTheme.colorScheme.error
-                                    )
+                                if (canManage) {
+                                    TextButton(
+                                        onClick = {
+                                            editingAlbum = album
+                                            showAlbumEditor = true
+                                        },
+                                        enabled = !busy
+                                    ) {
+                                        Text("Edit")
+                                    }
+
+                                    TextButton(
+                                        onClick = {
+                                            deleteAlbumTarget = album
+                                        },
+                                        enabled = !busy
+                                    ) {
+                                        Text(
+                                            "Delete",
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
                                 }
                             }
                         }
