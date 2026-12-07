@@ -926,43 +926,40 @@ private fun LibraryScreen(
                             }
                         }
 
-                        if (canManage) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TextButton(
+                                onClick = { onPlayAlbum(album.id) },
+                                enabled = !busy && album.trackIds.isNotEmpty()
                             ) {
+                                Text("▶ Play")
+                            }
+
+                            if (canManage) {
                                 TextButton(
-                                    onClick = { onPlayAlbum(album.id) },
-                                    enabled = !busy && album.trackIds.isNotEmpty()
+                                    onClick = {
+                                        editingAlbum = album
+                                        showAlbumEditor = true
+                                    },
+                                    enabled = !busy
                                 ) {
-                                    Text("▶ Play")
+                                    Text("Edit")
                                 }
 
-                                if (canManage) {
-                                    TextButton(
-                                        onClick = {
-                                            editingAlbum = album
-                                            showAlbumEditor = true
-                                        },
-                                        enabled = !busy
-                                    ) {
-                                        Text("Edit")
-                                    }
-
-                                    TextButton(
-                                        onClick = {
-                                            deleteAlbumTarget = album
-                                        },
-                                        enabled = !busy
-                                    ) {
-                                        Text(
-                                            "Delete",
-                                            color = MaterialTheme.colorScheme.error
-                                        )
-                                    }
+                                TextButton(
+                                    onClick = {
+                                        deleteAlbumTarget = album
+                                    },
+                                    enabled = !busy
+                                ) {
+                                    Text(
+                                        "Delete",
+                                        color = MaterialTheme.colorScheme.error
+                                    )
                                 }
                             }
                         }
-                    }
                 }
             }
         }
