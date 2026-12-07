@@ -583,6 +583,53 @@ class AuthRepository(
         )
     }
 
+    // ---------- Root-admin service tokens ----------
+
+    suspend fun loadServiceTokens(deviceId: String): List<ServiceTokenItem> {
+        val token = requireAccessToken()
+        return api.get<ServiceTokensResponse>(
+            "/devices/$deviceId/tokens",
+            token
+        ).tokens
+    }
+
+    suspend fun createServiceToken(
+        deviceId: String,
+        serviceName: String,
+        scopes: List<String>,
+        expiresAt: String?
+    ): CreatedServiceToken {
+        val token = requireAccessToken()
+
+        val body = buildJsonObject {
+            put("service_name", serviceName.trim())
+            put("scopes", JsonArray(scopes.map(::JsonPrimitive)))
+
+            if (expiresAt == null) {
+                put("expires_at", JsonNull)
+            } else {
+                put("expires_at", expiresAt)
+            }
+        }
+
+        return api.post(
+            "/devices/$deviceId/tokens",
+            body,
+            token
+        )
+    }
+
+    suspend fun revokeServiceToken(
+        deviceId: String,
+        tokenId: String
+    ) {
+        val token = requireAccessToken()
+        api.delete<JsonObject>(
+            "/devices/$deviceId/tokens/$tokenId",
+            token = token
+        )
+    }
+
 // ---------- Remote playback ----------
 
     suspend fun loadPlaybackStatus(deviceId: String): PlaybackSnapshot {

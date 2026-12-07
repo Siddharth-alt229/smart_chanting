@@ -26,6 +26,8 @@ import com.smartchanting.mobile.data.DeviceMember
 import com.smartchanting.mobile.data.DeviceInvite
 import com.smartchanting.mobile.data.PlaybackSnapshot
 import com.smartchanting.mobile.data.LyricsDraft
+import com.smartchanting.mobile.data.ServiceTokenItem
+import com.smartchanting.mobile.data.CreatedServiceToken
 
 data class CompanionUiState(
     val restoring: Boolean = true,
@@ -44,6 +46,8 @@ data class CompanionUiState(
     val deviceMembers: List<DeviceMember> = emptyList(),
     val deviceInvites: List<DeviceInvite> = emptyList(),
     val playbackStatus: PlaybackSnapshot? = null,
+    val serviceTokens: List<ServiceTokenItem> = emptyList(),
+    val revealedServiceToken: CreatedServiceToken? = null,
     val loadingInvites: Boolean = false,
     val loadingLibrary: Boolean = false,
     val loadingMembers: Boolean = false,
@@ -207,17 +211,24 @@ class CompanionViewModel(context: Context) : Closeable {
             _state.value = _state.value.copy(
                 busy = true,
                 error = null,
-                selectedDevice = null
+                selectedDevice = null,
+                playbackStatus = null,
+                loadingPlayback = false,
+                serviceTokens = emptyList(),
+                revealedServiceToken = null
             )
+
             try {
                 val device = repository.loadDevice(deviceId)
+
                 _state.value = _state.value.copy(
                     busy = false,
                     selectedDevice = device
                 )
 
-// Load membership only after the device role is known.
+                // Load membership only after the device role is known.
                 loadDeviceAccess(deviceId)
+
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -453,10 +464,16 @@ class CompanionViewModel(context: Context) : Closeable {
                 } else {
                     repository.loadDeviceInvites(deviceId)
                 }
+                val tokens = if (_state.value.selectedDevice?.role == "root_admin") {
+                    repository.loadServiceTokens(deviceId)
+                } else {
+                    emptyList()
+                }
 
                 _state.value = _state.value.copy(
                     deviceMembers = members.members,
                     deviceInvites = invites,
+                    serviceTokens = tokens,
                     loadingMembers = false
                 )
             } catch (error: CancellationException) {
@@ -522,6 +539,45 @@ class CompanionViewModel(context: Context) : Closeable {
                 deviceInvites = invites
             )
         }, "Member removed.")
+    }
+
+    // ---------- Root-admin service tokens ----------
+
+    fun createServiceToken(
+        deviceId: String,
+        serviceName: String,
+        scopes: List<String>,
+        expiresAt: String?
+    ) {
+        launchAction({
+            val created = repository.createServiceToken(
+                deviceId,
+                serviceName,
+                scopes,
+                expiresAt
+            )
+
+            _state.value = _state.value.copy(
+                serviceTokens = repository.loadServiceTokens(deviceId),
+                revealedServiceToken = created
+            )
+        }, "Service token created.")
+    }
+
+    fun revokeServiceToken(deviceId: String, tokenId: String) {
+        launchAction({
+            repository.revokeServiceToken(deviceId, tokenId)
+
+            _state.value = _state.value.copy(
+                serviceTokens = repository.loadServiceTokens(deviceId)
+            )
+        }, "Service token revoked.")
+    }
+
+    fun dismissRevealedServiceToken() {
+        _state.value = _state.value.copy(
+            revealedServiceToken = null
+        )
     }
 
 // ---------- Remote playback ----------

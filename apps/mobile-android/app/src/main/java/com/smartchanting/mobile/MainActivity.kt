@@ -25,6 +25,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import android.provider.OpenableColumns
 import com.smartchanting.mobile.data.LyricsDraft
+import kotlinx.coroutines.delay
+import com.smartchanting.mobile.data.PlaybackSnapshot
+import com.smartchanting.mobile.data.ServiceTokenItem
+import com.smartchanting.mobile.data.CreatedServiceToken
 
 private enum class Screen {
     HOME, ACCOUNT, DEVICES, SESSIONS, DEVICE_DETAIL, DEVICE_LIBRARY, INVITATIONS
@@ -52,6 +56,19 @@ class MainActivity : ComponentActivity() {
                     if (state.user != null) {
                         screen = Screen.HOME
                         selectedDeviceId = null
+                    }
+                }
+
+                LaunchedEffect(screen, selectedDeviceId) {
+                    if (screen == Screen.DEVICE_DETAIL) {
+                        val deviceId = selectedDeviceId ?: return@LaunchedEffect
+
+                        controller.refreshPlayback(deviceId)
+
+                        while (true) {
+                            delay(3000)
+                            controller.refreshPlayback(deviceId)
+                        }
                     }
                 }
 
@@ -224,6 +241,50 @@ class MainActivity : ComponentActivity() {
                                             controller.deleteDevice(it, password)
                                         }
                                     },
+                                    playbackStatus = state.playbackStatus,
+                                    loadingPlayback = state.loadingPlayback,
+                                    serviceTokens = state.serviceTokens,
+                                    revealedServiceToken = state.revealedServiceToken,
+
+                                    onRefreshPlayback = {
+                                        selectedDeviceId?.let(controller::refreshPlayback)
+                                    },
+                                    onPlaybackCommand = { type ->
+                                        selectedDeviceId?.let {
+                                            controller.sendPlaybackCommand(it, type)
+                                        }
+                                    },
+                                    onSetPlaybackLoop = { enabled ->
+                                        selectedDeviceId?.let {
+                                            controller.setPlaybackLoop(it, enabled)
+                                        }
+                                    },
+                                    onSetPlaybackAutoplay = { enabled ->
+                                        selectedDeviceId?.let {
+                                            controller.setPlaybackAutoplay(it, enabled)
+                                        }
+                                    },
+                                    onSeekPlayback = { seconds ->
+                                        selectedDeviceId?.let {
+                                            controller.seekPlayback(it, seconds)
+                                        }
+                                    },
+                                    onSetVolume = { level ->
+                                        selectedDeviceId?.let {
+                                            controller.setDeviceVolume(it, level)
+                                        }
+                                    },
+                                    onCreateServiceToken = { name, scopes, expiry ->
+                                        selectedDeviceId?.let {
+                                            controller.createServiceToken(it, name, scopes, expiry)
+                                        }
+                                    },
+                                    onRevokeServiceToken = { tokenId ->
+                                        selectedDeviceId?.let {
+                                            controller.revokeServiceToken(it, tokenId)
+                                        }
+                                    },
+                                    onDismissRevealedToken = controller::dismissRevealedServiceToken,
                                     onRefreshAccess = {
                                         selectedDeviceId?.let(controller::loadDeviceAccess)
                                     },
@@ -254,6 +315,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+}
+
+private fun formatPlaybackTime(milliseconds: Long): String {
+    val totalSeconds = (milliseconds / 1000).coerceAtLeast(0)
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+
+    return if (hours > 0) {
+        "$hours:${minutes.toString().padStart(2, '0')}:" +
+                seconds.toString().padStart(2, '0')
+    } else {
+        "$minutes:${seconds.toString().padStart(2, '0')}"
     }
 }
 
@@ -960,6 +1035,7 @@ private fun LibraryScreen(
                                 }
                             }
                         }
+                    }
                 }
             }
         }
@@ -1542,7 +1618,21 @@ private fun DeviceDetailScreen(
     onInvite: (String, String) -> Unit,
     onCancelInvite: (String) -> Unit,
     onChangeRole: (String, String) -> Unit,
-    onRemoveMember: (String) -> Unit
+    onRemoveMember: (String) -> Unit,
+    playbackStatus: PlaybackSnapshot?,
+    loadingPlayback: Boolean,
+    serviceTokens: List<ServiceTokenItem>,
+    revealedServiceToken: CreatedServiceToken?,
+
+    onRefreshPlayback: () -> Unit,
+    onPlaybackCommand: (String) -> Unit,
+    onSetPlaybackLoop: (Boolean) -> Unit,
+    onSetPlaybackAutoplay: (Boolean) -> Unit,
+    onSeekPlayback: (Double) -> Unit,
+    onSetVolume: (Int) -> Unit,
+    onCreateServiceToken: (String, List<String>, String?) -> Unit,
+    onRevokeServiceToken: (String) -> Unit,
+    onDismissRevealedToken: () -> Unit
 ) {
     var name by remember(device?.id) {
         mutableStateOf(device?.deviceName.orEmpty())
@@ -1558,6 +1648,35 @@ private fun DeviceDetailScreen(
     var removeTarget by remember {
         mutableStateOf<com.smartchanting.mobile.data.DeviceMember?>(null)
     }
+    var volumeDraft by remember(device?.id) {
+        mutableFloatStateOf(playbackStatus?.volume?.toFloat() ?: 0f)
+    }
+
+    LaunchedEffect(playbackStatus?.volume) {
+        playbackStatus?.volume?.let {
+            volumeDraft = it.toFloat()
+        }
+    }
+
+    var serviceName by remember(device?.id) { mutableStateOf("") }
+    var tokenScopes by remember(device?.id) {
+        mutableStateOf(setOf("status:read"))
+    }
+    var tokenExpiry by remember(device?.id) { mutableStateOf("") }
+    var tokenFormError by remember { mutableStateOf<String?>(null) }
+
+    var tokenToRevoke by remember {
+        mutableStateOf<ServiceTokenItem?>(null)
+    }
+
+    var tokenAcknowledged by remember(revealedServiceToken?.tokenId) {
+        mutableStateOf(false)
+    }
+    var copiedToken by remember(revealedServiceToken?.tokenId) {
+        mutableStateOf(false)
+    }
+
+    val context = LocalContext.current
 
     Page("Device details", onBack) {
         if (error != null) ErrorText(error)
@@ -1591,6 +1710,269 @@ private fun DeviceDetailScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Open cloud library")
+            }
+
+            // ---------- Tablet volume and media player ----------
+
+            val tabletOnline = playbackStatus?.online == true &&
+                    playbackStatus.locked == false
+
+            val currentPlayback = playbackStatus?.playback
+
+            val canControlPlayback = tabletOnline &&
+                    playbackStatus?.player == "sanctum" &&
+                    currentPlayback != null
+
+            val canControlAlbum = canControlPlayback &&
+                    currentPlayback?.isAlbum == true
+
+            Card(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Tablet",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+
+                        Text(
+                            when {
+                                playbackStatus == null -> "Loading"
+                                playbackStatus.locked -> "Locked"
+                                !playbackStatus.online -> "Offline"
+                                else -> "Online"
+                            },
+                            color = if (tabletOnline) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onRefreshPlayback,
+                        enabled = !loadingPlayback,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (loadingPlayback) "Refreshing…" else "Refresh status")
+                    }
+
+                    Text(
+                        "Volume",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+
+                    if (playbackStatus?.volume != null) {
+                        Text(
+                            "${volumeDraft.toInt()}%",
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+
+                        Slider(
+                            value = volumeDraft.coerceIn(0f, 100f),
+                            onValueChange = { volumeDraft = it },
+                            onValueChangeFinished = {
+                                onSetVolume(volumeDraft.toInt().coerceIn(0, 100))
+                            },
+                            enabled = tabletOnline,
+                            valueRange = 0f..100f
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onSetVolume(
+                                        (volumeDraft.toInt() - 10).coerceAtLeast(0)
+                                    )
+                                },
+                                enabled = tabletOnline
+                            ) {
+                                Text("−10")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    onSetVolume(
+                                        (volumeDraft.toInt() + 10).coerceAtMost(100)
+                                    )
+                                },
+                                enabled = tabletOnline
+                            ) {
+                                Text("+10")
+                            }
+                        }
+
+                        if (playbackStatus.volumeSteps != null) {
+                            Text(
+                                "Hardware volume steps: ${playbackStatus.volumeSteps}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Text(
+                            "Volume unavailable",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        "Media Player",
+                        style = MaterialTheme.typography.titleLarge
+                    )
+
+                    Text(
+                        "Player: " + when (playbackStatus?.player) {
+                            "sanctum" -> "Sanctum"
+                            "external" -> "External application"
+                            else -> "None"
+                        }
+                    )
+
+                    Text(
+                        "Playback: " + when (currentPlayback?.state) {
+                            "playing" -> "Playing"
+                            "paused" -> "Paused"
+                            else -> "Not playing"
+                        }
+                    )
+
+                    Text("Current media: ${currentPlayback?.trackTitle ?: "—"}")
+
+                    Text(
+                        "Album: " + if (currentPlayback?.isAlbum == true) {
+                            currentPlayback.albumName ?: "Unknown album"
+                        } else {
+                            "No album"
+                        }
+                    )
+
+                    Text("Loop: ${currentPlayback?.loop?.let { if (it) "On" else "Off" } ?: "—"}")
+
+                    Text(
+                        "Autoplay: " + if (currentPlayback?.isAlbum == true) {
+                            if (currentPlayback.autoplay) "On" else "Off"
+                        } else {
+                            "—"
+                        }
+                    )
+
+                    if (currentPlayback != null) {
+                        Text(
+                            "Position: ${formatPlaybackTime(currentPlayback.positionMs)} / " +
+                                    formatPlaybackTime(currentPlayback.durationMs)
+                        )
+                    }
+
+                    if (!tabletOnline) {
+                        Text(
+                            "The tablet must be online and logged in to receive playback commands.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else if (playbackStatus?.player == "external") {
+                        Text(
+                            "External playback is active. Volume remains controllable, " +
+                                    "but Sanctum transport controls are unavailable.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else if (currentPlayback == null) {
+                        Text(
+                            "Nothing is currently playing.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            enabled = canControlPlayback && !busy,
+                            onClick = { onSeekPlayback(-10.0) }
+                        ) {
+                            Text("↶10")
+                        }
+
+                        TextButton(
+                            enabled = canControlAlbum && !busy,
+                            onClick = { onPlaybackCommand("skipPrevious") }
+                        ) {
+                            Text("|◀")
+                        }
+
+                        Button(
+                            enabled = canControlPlayback && !busy,
+                            onClick = {
+                                onPlaybackCommand(
+                                    if (currentPlayback?.state == "playing") "pause"
+                                    else "play"
+                                )
+                            }
+                        ) {
+                            Text(if (currentPlayback?.state == "playing") "Ⅱ" else "▶")
+                        }
+
+                        TextButton(
+                            enabled = canControlAlbum && !busy,
+                            onClick = { onPlaybackCommand("skipNext") }
+                        ) {
+                            Text("▶|")
+                        }
+
+                        TextButton(
+                            enabled = canControlPlayback && !busy,
+                            onClick = { onSeekPlayback(10.0) }
+                        ) {
+                            Text("10↷")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        OutlinedButton(
+                            enabled = canControlPlayback && !busy,
+                            onClick = {
+                                onSetPlaybackLoop(!currentPlayback!!.loop)
+                            }
+                        ) {
+                            Text(
+                                if (currentPlayback?.loop == true) "↻ Loop: ON"
+                                else "↻ Loop: OFF"
+                            )
+                        }
+
+                        OutlinedButton(
+                            enabled = canControlAlbum && !busy,
+                            onClick = {
+                                onSetPlaybackAutoplay(!currentPlayback!!.autoplay)
+                            }
+                        ) {
+                            Text(
+                                if (currentPlayback?.autoplay == true) "⤳ Autoplay: ON"
+                                else "⤳ Autoplay: OFF"
+                            )
+                        }
+                    }
+                }
             }
 
             HorizontalDivider()
@@ -1834,6 +2216,186 @@ private fun DeviceDetailScreen(
                 )
             }
 
+            // ---------- Root-admin service tokens ----------
+
+            if (device.role == "root_admin") {
+                HorizontalDivider()
+
+                Text(
+                    "Service Tokens",
+                    style = MaterialTheme.typography.titleLarge
+                )
+
+                Text(
+                    "Create API tokens for external services. You can select one or more " +
+                            "scopes. A token secret is displayed only once. Up to 20 active " +
+                            "tokens are allowed per device.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                OutlinedTextField(
+                    value = serviceName,
+                    onValueChange = {
+                        serviceName = it.take(80)
+                        tokenFormError = null
+                    },
+                    label = { Text("Service name") },
+                    placeholder = { Text("Alexa") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("Scopes", style = MaterialTheme.typography.titleMedium)
+
+                val availableScopes = listOf(
+                    "status:read",
+                    "playback:control",
+                    "library:read"
+                )
+
+                availableScopes.forEach { scope ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = scope in tokenScopes,
+                            onCheckedChange = { checked ->
+                                tokenScopes = if (checked) {
+                                    tokenScopes + scope
+                                } else {
+                                    tokenScopes - scope
+                                }
+                                tokenFormError = null
+                            },
+                            enabled = !busy
+                        )
+
+                        Text(scope)
+                    }
+                }
+
+                OutlinedTextField(
+                    value = tokenExpiry,
+                    onValueChange = {
+                        tokenExpiry = it
+                        tokenFormError = null
+                    },
+                    label = { Text("Expiration (optional)") },
+                    placeholder = { Text("2027-01-01T00:00:00Z") },
+                    supportingText = {
+                        Text("Enter an ISO 8601 timestamp. Leave blank for no expiry.")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (tokenFormError != null) {
+                    ErrorText(tokenFormError!!)
+                }
+
+                Button(
+                    onClick = {
+                        val name = serviceName.trim()
+                        val expiry = tokenExpiry.trim().ifBlank { null }
+
+                        when {
+                            name.isBlank() -> {
+                                tokenFormError = "Service name is required."
+                            }
+
+                            tokenScopes.isEmpty() -> {
+                                tokenFormError = "Select at least one scope."
+                            }
+
+                            expiry != null && !runCatching {
+                                java.time.Instant.parse(expiry)
+                            }.isSuccess -> {
+                                tokenFormError =
+                                    "Enter a valid ISO 8601 timestamp, or leave expiration blank."
+                            }
+
+                            else -> {
+                                tokenFormError = null
+                                onCreateServiceToken(
+                                    name,
+                                    tokenScopes.toList(),
+                                    expiry
+                                )
+                                serviceName = ""
+                                tokenExpiry = ""
+                                tokenScopes = setOf("status:read")
+                            }
+                        }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (busy) "Creating…" else "Create service token")
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    "Existing tokens",
+                    style = MaterialTheme.typography.titleMedium
+                )
+
+                if (serviceTokens.isEmpty()) {
+                    Text(
+                        "No service tokens configured for this device.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    serviceTokens.forEach { token ->
+                        val expired = token.expiresAt?.let { expiry ->
+                            runCatching {
+                                java.time.Instant.parse(expiry)
+                                    .isBefore(java.time.Instant.now())
+                            }.getOrDefault(false)
+                        } ?: false
+
+                        val revoked = token.revokedAt != null
+
+                        val status = when {
+                            revoked -> "Revoked"
+                            expired -> "Expired"
+                            else -> "Active"
+                        }
+
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    token.serviceName,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+
+                                Text("Token ID: ${token.tokenId}")
+                                Text("Kind: ${token.kind}")
+                                Text("Scopes: ${token.scopes.joinToString(", ")}")
+                                Text("Status: $status")
+                                Text("Expires: ${token.expiresAt ?: "Never"}")
+                                Text("Last used: ${token.lastUsedAt ?: "Never"}")
+
+                                TextButton(
+                                    onClick = { tokenToRevoke = token },
+                                    enabled = !busy && !revoked
+                                ) {
+                                    Text(
+                                        "Revoke token",
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // ---------- Delete device ----------
 
             HorizontalDivider()
@@ -1924,6 +2486,43 @@ private fun DeviceDetailScreen(
         )
     }
 
+    tokenToRevoke?.let { token ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!busy) tokenToRevoke = null
+            },
+            title = { Text("Revoke service token?") },
+            text = {
+                Text(
+                    "Revoke the token for ${token.serviceName}? " +
+                            "Any service using it will lose access immediately."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        onRevokeServiceToken(token.tokenId)
+                        tokenToRevoke = null
+                    }
+                ) {
+                    Text(
+                        "Revoke",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = { tokenToRevoke = null }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (deleteDialog) {
         AlertDialog(
             onDismissRequest = { deleteDialog = false },
@@ -1954,6 +2553,87 @@ private fun DeviceDetailScreen(
             dismissButton = {
                 TextButton(onClick = { deleteDialog = false }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+    revealedServiceToken?.let { created ->
+        AlertDialog(
+            onDismissRequest = {
+                if (tokenAcknowledged) {
+                    onDismissRevealedToken()
+                }
+            },
+            title = {
+                Text("Service token created")
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Copy this secret now. It cannot be retrieved again after " +
+                                "this dialog is closed.",
+                        color = MaterialTheme.colorScheme.error
+                    )
+
+                    OutlinedTextField(
+                        value = created.token,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Token secret") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text("Service: ${created.serviceName}")
+                    Text("Scopes: ${created.scopes.joinToString(", ")}")
+                    Text("Expires: ${created.expiresAt ?: "Never"}")
+
+                    OutlinedButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(
+                                android.content.ClipboardManager::class.java
+                            )
+
+                            if (clipboard != null) {
+                                clipboard.setPrimaryClip(
+                                    android.content.ClipData.newPlainText(
+                                        "SmartChant service token",
+                                        created.token
+                                    )
+                                )
+                                copiedToken = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (copiedToken) "Copied" else "Copy token")
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = tokenAcknowledged,
+                            onCheckedChange = {
+                                tokenAcknowledged = it
+                            }
+                        )
+
+                        Text(
+                            "I have copied this token and understand it " +
+                                    "cannot be shown again.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = tokenAcknowledged,
+                    onClick = onDismissRevealedToken
+                ) {
+                    Text("Close and discard secret")
                 }
             }
         )

@@ -319,6 +319,32 @@ data class PlaybackSnapshot(
 )
 
 @Serializable
+data class ServiceTokenItem(
+    @SerialName("token_id") val tokenId: String,
+    @SerialName("service_name") val serviceName: String,
+    val scopes: List<String>,
+    val kind: String,
+    @SerialName("generated_by") val generatedBy: String,
+    @SerialName("expires_at") val expiresAt: String? = null,
+    @SerialName("revoked_at") val revokedAt: String? = null,
+    @SerialName("last_used_at") val lastUsedAt: String? = null
+)
+
+@Serializable
+data class ServiceTokensResponse(
+    val tokens: List<ServiceTokenItem>
+)
+
+@Serializable
+data class CreatedServiceToken(
+    @SerialName("token_id") val tokenId: String,
+    val token: String,
+    @SerialName("service_name") val serviceName: String,
+    val scopes: List<String>,
+    @SerialName("expires_at") val expiresAt: String? = null
+)
+
+@Serializable
 data class SanctumPlayback(
     val state: String,
     val trackId: String,
