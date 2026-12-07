@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import com.smartchanting.tab.audio.AuxAudioKeepAlive
 
 class TabConnectionService : Service() {
 
@@ -33,6 +34,7 @@ class TabConnectionService : Service() {
     private var volumeObserver: ContentObserver? = null
     private var sessionWatchJob: Job? = null
     private var hubSocket: HubSocket? = null
+    private var auxAudioKeepAlive: AuxAudioKeepAlive? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,6 +73,14 @@ class TabConnectionService : Service() {
 
         socket.start()
 
+        val keepAlive = AuxAudioKeepAlive(
+            context = applicationContext,
+            scope = serviceScope
+        )
+
+        auxAudioKeepAlive = keepAlive
+        keepAlive.start()
+
         sessionWatchJob = serviceScope.launch {
             app.authRepository.sessionState.collect { state ->
                 if (state is SessionState.Locked) {
@@ -98,6 +108,8 @@ class TabConnectionService : Service() {
     }
 
     override fun onDestroy() {
+        auxAudioKeepAlive?.close()
+        auxAudioKeepAlive = null
         sessionWatchJob?.cancel()
         hubSocket?.stop()
         volumeObserver?.let { obs ->
@@ -113,7 +125,8 @@ class TabConnectionService : Service() {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)

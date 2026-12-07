@@ -170,11 +170,12 @@ class SanctumPlaybackService : MediaSessionService() {
     }
 
     private suspend fun playTrack(trackId: String): RemoteCommandOutcome {
-        if (isExternalPlaybackActive() || player?.isPlaying == true) {
+        if (isExternalPlaybackActive()) {
             return RemoteCommandOutcome(false, "PLAYER_BUSY")
         }
 
-        val track = repository.getTrackByCloudId(trackId)
+        val track = repository.getTrack(trackId)
+            ?: repository.getTrackByCloudId(trackId)
             ?: return RemoteCommandOutcome(false, "TRACK_UNAVAILABLE")
 
         val resolved = buildMediaItem(track.id)
@@ -205,11 +206,12 @@ class SanctumPlaybackService : MediaSessionService() {
     }
 
     private suspend fun playAlbum(albumId: String): RemoteCommandOutcome {
-        if (isExternalPlaybackActive() || player?.isPlaying == true) {
+        if (isExternalPlaybackActive()) {
             return RemoteCommandOutcome(false, "PLAYER_BUSY")
         }
 
-        val album = repository.getAlbumByCloudId(albumId)
+        val album = repository.getAlbum(albumId)
+            ?: repository.getAlbumByCloudId(albumId)
             ?: return RemoteCommandOutcome(false, "ALBUM_NOT_FOUND")
 
         val playable = mutableListOf<Pair<Track, MediaItem>>()
