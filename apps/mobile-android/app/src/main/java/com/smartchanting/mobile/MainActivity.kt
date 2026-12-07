@@ -1658,6 +1658,14 @@ private fun DeviceDetailScreen(
         }
     }
 
+    LaunchedEffect(message) {
+        if (message == "Service token created.") {
+            serviceName = ""
+            tokenExpiry = ""
+            tokenScopes = setOf("status:read")
+        }
+    }
+
     var serviceName by remember(device?.id) { mutableStateOf("") }
     var tokenScopes by remember(device?.id) {
         mutableStateOf(setOf("status:read"))
@@ -2323,9 +2331,6 @@ private fun DeviceDetailScreen(
                                     tokenScopes.toList(),
                                     expiry
                                 )
-                                serviceName = ""
-                                tokenExpiry = ""
-                                tokenScopes = setOf("status:read")
                             }
                         }
                     },
@@ -2560,7 +2565,7 @@ private fun DeviceDetailScreen(
     revealedServiceToken?.let { created ->
         AlertDialog(
             onDismissRequest = {
-                if (tokenAcknowledged) {
+                if (tokenAcknowledged && copiedToken) {
                     onDismissRevealedToken()
                 }
             },
@@ -2630,10 +2635,10 @@ private fun DeviceDetailScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = tokenAcknowledged,
+                    enabled = tokenAcknowledged && copiedToken,,
                     onClick = onDismissRevealedToken
                 ) {
-                    Text("Close and discard secret")
+                    Text("\"I have copied and securely stored this token. I understand it cannot be shown again.\"")
                 }
             }
         )
