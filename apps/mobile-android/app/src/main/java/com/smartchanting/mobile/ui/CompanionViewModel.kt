@@ -28,7 +28,6 @@ import com.smartchanting.mobile.data.PlaybackSnapshot
 import com.smartchanting.mobile.data.LyricsDraft
 import com.smartchanting.mobile.data.ServiceTokenItem
 import com.smartchanting.mobile.data.CreatedServiceToken
-import kotlinx.coroutines.Job
 
 data class CompanionUiState(
     val restoring: Boolean = true,
@@ -52,7 +51,8 @@ data class CompanionUiState(
     val loadingInvites: Boolean = false,
     val loadingLibrary: Boolean = false,
     val loadingMembers: Boolean = false,
-    val loadingPlayback: Boolean = false
+    val loadingPlayback: Boolean = false,
+    val loadingDevice: Boolean = false
 )
 
 class CompanionViewModel(context: Context) : Closeable {
@@ -65,10 +65,6 @@ class CompanionViewModel(context: Context) : Closeable {
     )
 
     private val _state = MutableStateFlow(CompanionUiState())
-
-    private var deviceLoadJob: Job? = null
-    private var loadingDeviceId: String? = null
-    private var deviceLoadGeneration = 0
     val state: StateFlow<CompanionUiState> = _state.asStateFlow()
 
     init {
@@ -213,44 +209,29 @@ class CompanionViewModel(context: Context) : Closeable {
 
     fun loadDevice(deviceId: String) {
         // Ignore duplicate requests for the same device.
-        if (
-            loadingDeviceId == deviceId &&
-            deviceLoadJob?.isActive == true
+        if (_state.value.loadingDevice &&
+            _state.value.selectedDevice?.id == deviceId
         ) {
             return
         }
 
-        // Cancel any older device-detail request.
-        deviceLoadJob?.cancel()
+        _state.value = _state.value.copy(
+            loadingDevice = true,
+            error = null,
+            selectedDevice = _state.value.selectedDevice?.takeIf {
+                it.id == deviceId
+            },
+            playbackStatus = null,
+            loadingPlayback = false,
+            serviceTokens = emptyList(),
+            revealedServiceToken = null
+        )
 
-        val generation = ++deviceLoadGeneration
-        loadingDeviceId = deviceId
-
-        deviceLoadJob = scope.launch {
-            val existingDevice = _state.value.selectedDevice
-
-            _state.value = _state.value.copy(
-                busy = true,
-                error = null,
-                selectedDevice = existingDevice?.takeIf {
-                    it.id == deviceId
-                },
-                playbackStatus = null,
-                loadingPlayback = false,
-                serviceTokens = emptyList(),
-                revealedServiceToken = null
-            )
-
+        scope.launch {
             try {
                 val device = repository.loadDevice(deviceId)
 
-                // Ignore results from superseded requests.
-                if (generation != deviceLoadGeneration) {
-                    return@launch
-                }
-
                 _state.value = _state.value.copy(
-                    busy = false,
                     selectedDevice = device
                 )
 
@@ -259,18 +240,13 @@ class CompanionViewModel(context: Context) : Closeable {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (generation == deviceLoadGeneration) {
-                    _state.value = _state.value.copy(
-                        busy = false,
-                        error = error.message
-                            ?: "Unable to load device."
-                    )
-                }
+                _state.value = _state.value.copy(
+                    error = error.message ?: "Unable to load device."
+                )
             } finally {
-                if (generation == deviceLoadGeneration) {
-                    loadingDeviceId = null
-                    deviceLoadJob = null
-                }
+                _state.value = _state.value.copy(
+                    loadingDevice = false
+                )
             }
         }
     }

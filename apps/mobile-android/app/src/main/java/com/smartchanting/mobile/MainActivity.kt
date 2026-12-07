@@ -218,6 +218,7 @@ class MainActivity : ComponentActivity() {
                                     members = state.deviceMembers,
                                     invites = state.deviceInvites,
                                     loadingAccess = state.loadingMembers,
+                                    loadingDevice = state.loadingDevice,
                                     busy = state.busy,
                                     error = state.error,
                                     message = state.message,
@@ -1608,6 +1609,7 @@ private fun DeviceDetailScreen(
     members: List<com.smartchanting.mobile.data.DeviceMember>,
     invites: List<com.smartchanting.mobile.data.DeviceInvite>,
     loadingAccess: Boolean,
+    loadingDevice = state.loadingDevice,
     busy: Boolean,
     error: String?,
     message: String?,
@@ -1693,13 +1695,18 @@ private fun DeviceDetailScreen(
         if (message != null) SuccessText(message)
 
         if (device == null) {
-            if (message == "Device deleted.") {
-                SuccessText(message)
-                Button(onClick = onBack) {
-                    Text("Back to devices")
-                }
-            } else {
+            if (loadingDevice) {
                 CircularProgressIndicator()
+            } else {
+                if (error != null) {
+                    ErrorText(error)
+                } else {
+                    Text("Unable to load device details.")
+                }
+
+                Button(onClick = onRefreshAccess) {
+                    Text("Refresh")
+                }
             }
         } else {
             Text(
