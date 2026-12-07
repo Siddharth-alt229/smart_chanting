@@ -264,25 +264,37 @@ class AuthRepository(
         val resolver = context.contentResolver
         val mimeType = resolver.getType(uri).orEmpty().lowercase()
 
-        val displayName: String
-        val fileSize: Long
+        val metadata = resolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            require(cursor.moveToFirst()) {
+                "Unable to read the selected file."
+            }
 
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
-            ?.use { cursor ->
-                require(cursor.moveToFirst()) { "Unable to read the selected file." }
+            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
 
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+            val name = if (nameIndex >= 0) {
+                cursor.getString(nameIndex).orEmpty()
+            } else {
+                "media"
+            }
 
-                displayName = if (nameIndex >= 0) cursor.getString(nameIndex).orEmpty()
-                else "media"
+            val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                cursor.getLong(sizeIndex)
+            } else {
+                -1L
+            }
 
-                fileSize = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
-                    cursor.getLong(sizeIndex)
-                } else {
-                    -1L
-                }
-            } ?: error("Unable to access the selected file.")
+            name to size
+        } ?: error("Unable to access the selected file.")
+
+        val displayName = metadata.first
+        val fileSize = metadata.second
 
         require(fileSize in 1..(2L * 1024 * 1024 * 1024)) {
             "The media file must be between 1 byte and 2 GiB."

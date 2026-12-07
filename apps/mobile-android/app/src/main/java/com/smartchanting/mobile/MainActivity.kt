@@ -1098,7 +1098,7 @@ private fun LibraryScreen(
                                     enabled = !busy
                                 ) {
                                     Text(
-                                        "Delete",
+                                        "\uD83D\uDDD1",
                                         color = MaterialTheme.colorScheme.error
                                     )
                                 }
