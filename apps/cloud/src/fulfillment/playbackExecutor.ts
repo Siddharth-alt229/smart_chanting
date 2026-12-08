@@ -1,4 +1,3 @@
-
 import { Types } from "mongoose";
 import { DeviceModel } from "../../models/Device.ts";
 import { SessionModel } from "../../models/Session.ts";
@@ -6,6 +5,8 @@ import {
   sendHubCommand,
   type DeviceHubNamespace,
 } from "../deviceHub.ts";
+import { TrackModel } from "../../models/Track.ts";
+import { AlbumModel } from "../../models/Album.ts";
 
 type PlaybackCommand =
   | "playTrack"
@@ -120,6 +121,22 @@ export async function startTrack(
   const auth = await authorizeDevice(deviceId, userId);
   if ("ok" in auth) return auth;
 
+  const track = await TrackModel.findOne({
+    _id: trackId,
+    device_id: new Types.ObjectId(deviceId),
+    deleted_at: null,
+    state: "available",
+    media_type: "audio",
+  }).select("_id").lean().exec();
+
+  if (!track) {
+    return {
+      ok: false,
+      reason: "TRACK_UNAVAILABLE",
+      message: "That track is not available on this device.",
+    };
+  }
+
   const played = await execute(
     hub, deviceId, auth.sessionId, "playTrack", { trackId },
   );
@@ -151,6 +168,21 @@ export async function startAlbum(
 ): Promise<FulfillmentResult> {
   const auth = await authorizeDevice(deviceId, userId);
   if ("ok" in auth) return auth;
+
+  const album = await AlbumModel.findOne({
+    _id: albumId,
+    device_id: new Types.ObjectId(deviceId),
+    deleted_at: null,
+    media_type: "audio",
+  }).select("_id").lean().exec();
+
+  if (!album) {
+    return {
+      ok: false,
+      reason: "ALBUM_UNAVAILABLE",
+      message: "That album is not available on this device.",
+    };
+  }
 
   const played = await execute(
     hub, deviceId, auth.sessionId, "playAlbum", { albumId },
