@@ -29,6 +29,8 @@ import com.smartchanting.mobile.data.LyricsDraft
 import com.smartchanting.mobile.data.ServiceTokenItem
 import com.smartchanting.mobile.data.CreatedServiceToken
 import android.net.Uri
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class CompanionUiState(
     val restoring: Boolean = true,
@@ -53,13 +55,16 @@ data class CompanionUiState(
     val loadingLibrary: Boolean = false,
     val loadingMembers: Boolean = false,
     val loadingPlayback: Boolean = false,
-    val loadingDevice: Boolean = false
+    val loadingDevice: Boolean = false,
+    val playbackCommandInFlight: Boolean = false
 )
 
 class CompanionViewModel(context: Context) : Closeable {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate
     )
+
+    private val playbackCommandMutex = Mutex()
 
     private val repository = AuthRepository.create(
         SessionStore(context.applicationContext)
@@ -107,16 +112,19 @@ class CompanionViewModel(context: Context) : Closeable {
 
             try {
                 action()
+
                 _state.value = _state.value.copy(
-                    busy = false,
                     message = successMessage
                 )
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 _state.value = _state.value.copy(
-                    busy = false,
                     error = error.message ?: "The request failed."
+                )
+            } finally {
+                _state.value = _state.value.copy(
+                    busy = false
                 )
             }
         }
@@ -638,12 +646,38 @@ class CompanionViewModel(context: Context) : Closeable {
         type: String,
         args: JsonObject = buildJsonObject {}
     ) {
-        launchAction({
-            repository.sendPlaybackCommand(deviceId, type, args)
-            _state.value = _state.value.copy(
-                playbackStatus = repository.loadPlaybackStatus(deviceId)
-            )
-        }, "Command acknowledged.")
+        scope.launch {
+            playbackCommandMutex.withLock {
+                _state.value = _state.value.copy(
+                    playbackCommandInFlight = true,
+                    error = null,
+                    message = null
+                )
+
+                try {
+                    repository.sendPlaybackCommand(deviceId, type, args)
+
+                    val updatedStatus =
+                        repository.loadPlaybackStatus(deviceId)
+
+                    _state.value = _state.value.copy(
+                        playbackStatus = updatedStatus,
+                        message = "Command acknowledged."
+                    )
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    _state.value = _state.value.copy(
+                        error = error.message
+                            ?: "Playback command failed."
+                    )
+                } finally {
+                    _state.value = _state.value.copy(
+                        playbackCommandInFlight = false
+                    )
+                }
+            }
+        }
     }
 
     fun playTrack(deviceId: String, trackId: String) {

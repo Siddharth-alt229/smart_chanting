@@ -231,6 +231,7 @@ class MainActivity : ComponentActivity() {
                                     loadingAccess = state.loadingMembers,
                                     loadingDevice = state.loadingDevice,
                                     busy = state.busy,
+                                    playbackCommandInFlight = state.playbackCommandInFlight,
                                     error = state.error,
                                     message = state.message,
                                     onBack = {
@@ -1736,6 +1737,7 @@ private fun DeviceDetailScreen(
     loadingAccess: Boolean,
     loadingDevice: Boolean,
     busy: Boolean,
+    playbackCommandInFlight: Boolean,
     error: String?,
     message: String?,
     onBack: () -> Unit,
@@ -2041,21 +2043,21 @@ private fun DeviceDetailScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TextButton(
-                            enabled = canControlPlayback && !busy,
+                            enabled = canControlPlayback && !playbackCommandInFlight,
                             onClick = { onSeekPlayback(-10.0) }
                         ) {
                             Text("↶10")
                         }
 
                         TextButton(
-                            enabled = canControlAlbum && !busy,
+                            enabled = canControlAlbum && !playbackCommandInFlight,
                             onClick = { onPlaybackCommand("skipPrevious") }
                         ) {
                             Text("|◀")
                         }
 
                         Button(
-                            enabled = canControlPlayback && !busy,
+                            enabled = canControlPlayback && !playbackCommandInFlight,
                             onClick = {
                                 onPlaybackCommand(
                                     if (currentPlayback?.state == "playing") "pause"
@@ -2067,14 +2069,14 @@ private fun DeviceDetailScreen(
                         }
 
                         TextButton(
-                            enabled = canControlAlbum && !busy,
+                            enabled = canControlAlbum && !playbackCommandInFlight,
                             onClick = { onPlaybackCommand("skipNext") }
                         ) {
                             Text("▶|")
                         }
 
                         TextButton(
-                            enabled = canControlPlayback && !busy,
+                            enabled = canControlPlayback && !playbackCommandInFlight,
                             onClick = { onSeekPlayback(10.0) }
                         ) {
                             Text("10↷")
@@ -2086,7 +2088,7 @@ private fun DeviceDetailScreen(
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         OutlinedButton(
-                            enabled = canControlPlayback && !busy,
+                            enabled = canControlPlayback && !playbackCommandInFlight,
                             onClick = {
                                 onSetPlaybackLoop(!currentPlayback!!.loop)
                             }
@@ -2098,7 +2100,7 @@ private fun DeviceDetailScreen(
                         }
 
                         OutlinedButton(
-                            enabled = canControlAlbum && !busy,
+                            enabled = canControlAlbum && !playbackCommandInFlight,
                             onClick = {
                                 onSetPlaybackAutoplay(!currentPlayback!!.autoplay)
                             }
